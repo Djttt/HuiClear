@@ -1,5 +1,11 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* hidden 属性必须能盖住任何 display 声明。
+   UA 样式表的 [hidden] { display: none } 优先级低于 .modal-backdrop { display: flex }
+   这类作者样式 —— 少了这一行,带 display 的元素会永远显示:hidden 形同虚设。
+   之前确认弹窗的遮罩层因此从启动就盖满整页,把整个界面点不动。 */
+[hidden] { display: none !important; }
+
 body {
   font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   background: #0f172a;
