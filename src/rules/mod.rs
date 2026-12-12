@@ -173,42 +173,18 @@ pub fn list_rules() -> Vec<RuleInfo> {
         .collect()
 }
 
-/// 递归统计大小与文件数(不跟随符号链接)
+/// 统计大小与文件数(委托给 walk 模块)
 fn measure(path: &str) -> Measured {
-    use jwalk::WalkDir;
     use std::path::Path;
 
-    let p = Path::new(path);
-    let meta = match std::fs::symlink_metadata(p) {
-        Ok(m) => m,
-        Err(_) => return Measured { path: path.to_string(), size_bytes: 0, file_count: 0 },
-    };
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let stats = crate::walk::size_of_tree(Path::new(path), &cancelled, None);
 
-    if meta.is_file() {
-        return Measured { path: path.to_string(), size_bytes: meta.len(), file_count: 1 };
+    Measured {
+        path: path.to_string(),
+        size_bytes: stats.bytes,
+        file_count: stats.files,
     }
-    if !meta.is_dir() {
-        return Measured { path: path.to_string(), size_bytes: 0, file_count: 0 };
-    }
-
-    let mut size = meta.len();
-    let mut count = 0u64;
-    WalkDir::new(p)
-        .follow_links(false)
-        .into_iter()
-        .for_each(|r| {
-            let Ok(entry) = r else { return };
-            let ft = entry.file_type();
-            if ft.is_dir() || ft.is_symlink() {
-                return;
-            }
-            count += 1;
-            if let Ok(m) = entry.metadata() {
-                size += m.len();
-            }
-        });
-
-    Measured { path: path.to_string(), size_bytes: size, file_count: count }
 }
 
 /// 并行测量多条规则的大小。规则之间互不依赖,天然可并行。

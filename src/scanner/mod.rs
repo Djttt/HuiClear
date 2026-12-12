@@ -1,4 +1,4 @@
-//! 扫描引擎:jwalk 并行遍历 + rayon 顶层聚合
+//! 扫描引擎:rayon 并行遍历 + 独立进度 ticker
 //! - 后台线程扫描,进度经 Tauri 事件推送(scan-progress / scan-finished)
 //! - 支持按 scan_id 取消
 //! - 包含隐藏文件(清理工具需要看到 .cache 之类的目录)
@@ -7,12 +7,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use jwalk::WalkDir;
 use rayon::prelude::*;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
+
+use crate::walk;
 
 /// 进度事件名
 pub const EVENT_PROGRESS: &str = "scan-progress";
@@ -46,6 +47,42 @@ pub struct ScanProgress {
     pub files_scanned: u64,
     pub bytes_scanned: u64,
     pub current: String,
+    pub elapsed_ms: u64,
+    /// 平均吞吐,给前端显示 MB/s —— 数字在动比进度条在动更能说明「没卡死」
+    pub bytes_per_sec: u64,
+}
+
+/// 一次扫描的共享状态。计数器由 rayon / jwalk 的多个线程并发累加,
+/// 进度 ticker 线程只读不写。
+struct ScanState {
+    files_scanned: AtomicU64,
+    bytes_scanned: AtomicU64,
+    done_children: AtomicUsize,
+    /// 读不到 / 无权限的条目数。不为 0 表示扫描结果不完整
+    incomplete: AtomicU64,
+    /// 当前正在扫描的路径。加锁写入的频率被限制在浅层目录,不会成为热点。
+    current: Mutex<String>,
+    /// 扫描结束标志,ticker 线程据此退出
+    done: AtomicBool,
+}
+
+impl ScanState {
+    fn new() -> Arc<Self> {
+        Arc::new(ScanState {
+            files_scanned: AtomicU64::new(0),
+            bytes_scanned: AtomicU64::new(0),
+            done_children: AtomicUsize::new(0),
+            incomplete: AtomicU64::new(0),
+            current: Mutex::new(String::new()),
+            done: AtomicBool::new(false),
+        })
+    }
+
+    fn set_current(&self, path: &str) {
+        if let Ok(mut cur) = self.current.lock() {
+            *cur = path.to_string();
+        }
+    }
 }
 
 /// 扫描完成事件负载
@@ -57,6 +94,8 @@ pub struct ScanFinished {
     pub files_scanned: u64,
     pub elapsed_ms: u64,
     pub cancelled: bool,
+    /// 无权限 / 读不到的条目数。不为 0 时 total_bytes 是低估的
+    pub incomplete: u64,
     pub entries: Vec<EntryInfo>,
 }
 
@@ -115,12 +154,28 @@ fn run_scan(
     cancelled: Arc<AtomicBool>,
 ) {
     let started = Instant::now();
-    let files_scanned = AtomicU64::new(0);
-    let bytes_scanned = AtomicU64::new(0);
-    let done_children = AtomicUsize::new(0);
-    let last_emit_ms = AtomicU64::new(0);
+    let state = ScanState::new();
 
-    // rayon 并行:每个顶层子项一个任务,内部再用 jwalk 并行下钻
+    // 独立的进度 ticker:每 200ms 无条件推送一次。
+    // 关键点是它**不依赖任何子项完成** —— 旧实现在单个大目录扫描期间
+    // 一个事件都发不出来,进度条会静止几十秒,看起来像卡死。
+    let ticker = {
+        let app = app.clone();
+        let scan_id = scan_id.clone();
+        let state = state.clone();
+        std::thread::Builder::new()
+            .name("scan-ticker".into())
+            .spawn(move || {
+                while !state.done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    emit_progress(
+                        &app, &scan_id, &state, started, total_children,
+                    );
+                }
+            })
+    };
+
+    // rayon 并行:每个顶层子项一个任务,内部再由 walk 递归下钻
     let entries: Vec<EntryInfo> = children
         .par_iter()
         .filter_map(|child| {
@@ -128,24 +183,13 @@ fn run_scan(
                 return None;
             }
 
-            let size = entry_size(child, &cancelled, &files_scanned, &bytes_scanned);
-            let done = done_children.fetch_add(1, Ordering::Relaxed) + 1;
-
-            // 节流:约每 200ms 推送一次进度
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            if elapsed_ms - last_emit_ms.load(Ordering::Relaxed) >= 200 || done == total_children
-            {
-                last_emit_ms.store(elapsed_ms, Ordering::Relaxed);
-                let progress = ScanProgress {
-                    scan_id: scan_id.clone(),
-                    done_children: done,
-                    total_children,
-                    files_scanned: files_scanned.load(Ordering::Relaxed),
-                    bytes_scanned: bytes_scanned.load(Ordering::Relaxed),
-                    current: child.display().to_string(),
-                };
-                let _ = app.emit(EVENT_PROGRESS, &progress);
+            state.set_current(&child.display().to_string());
+            let stats = entry_size(child, &cancelled, &state);
+            // 读不到的目录数。以前这类错误被静默吞掉,大小会凭空变 0
+            if !stats.is_complete() {
+                state.incomplete.fetch_add(stats.errors, Ordering::Relaxed);
             }
+            state.done_children.fetch_add(1, Ordering::Relaxed);
 
             Some(EntryInfo {
                 name: child
@@ -153,11 +197,16 @@ fn run_scan(
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default(),
                 path: child.display().to_string(),
-                size_bytes: size,
+                size_bytes: stats.bytes,
                 is_dir: child.is_dir(),
             })
         })
         .collect();
+
+    state.done.store(true, Ordering::Relaxed);
+    if let Ok(handle) = ticker {
+        let _ = handle.join();
+    }
 
     let mut entries = entries;
     entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
@@ -166,10 +215,11 @@ fn run_scan(
     let finished = ScanFinished {
         scan_id: scan_id.clone(),
         root: root.display().to_string(),
-        total_bytes: bytes_scanned.load(Ordering::Relaxed),
-        files_scanned: files_scanned.load(Ordering::Relaxed),
+        total_bytes: state.bytes_scanned.load(Ordering::Relaxed),
+        files_scanned: state.files_scanned.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis() as u64,
         cancelled: cancelled.load(Ordering::Relaxed),
+        incomplete: state.incomplete.load(Ordering::Relaxed),
         entries,
     };
     let _ = app.emit(EVENT_FINISHED, &finished);
@@ -177,46 +227,139 @@ fn run_scan(
     registry.lock().unwrap().remove(&scan_id);
 }
 
-/// 递归统计一个顶层条目的大小(符号链接不计,避免重复/环)
-fn entry_size(
-    path: &Path,
-    cancelled: &AtomicBool,
-    files: &AtomicU64,
-    bytes: &AtomicU64,
-) -> u64 {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return 0,
-    };
-    if meta.file_type().is_symlink() {
-        return 0;
-    }
-    if meta.is_file() {
-        files.fetch_add(1, Ordering::Relaxed);
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
+/// 推送一次进度快照
+fn emit_progress(
+    app: &AppHandle,
+    scan_id: &str,
+    state: &ScanState,
+    started: Instant,
+    total_children: usize,
+) {
+    let elapsed = started.elapsed();
+    let elapsed_ms = elapsed.as_millis() as u64;
+    let bytes = state.bytes_scanned.load(Ordering::Relaxed);
+    let current = state
+        .current
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+
+    let _ = app.emit(
+        EVENT_PROGRESS,
+        &ScanProgress {
+            scan_id: scan_id.to_string(),
+            done_children: state.done_children.load(Ordering::Relaxed),
+            total_children,
+            files_scanned: state.files_scanned.load(Ordering::Relaxed),
+            bytes_scanned: bytes,
+            current,
+            elapsed_ms,
+            bytes_per_sec: if elapsed_ms > 0 {
+                bytes / (elapsed_ms / 1000).max(1)
+            } else {
+                0
+            },
+        },
+    );
+}
+
+/// 统计一个顶层条目的大小。遍历交给 walk::size_of_tree —— 同一个 rayon 池,
+/// 不会像 jwalk 那样在池饱和时静默返回 0。
+fn entry_size(path: &Path, cancelled: &AtomicBool, state: &ScanState) -> walk::TreeStats {
+    walk::size_of_tree(
+        path,
+        cancelled,
+        Some((&state.files_scanned, &state.bytes_scanned)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `name` 必须每个测试唯一:同一测试二进制里所有测试共享同一个进程 id。
+    fn fixture(name: &str) -> PathBuf {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("huiclear-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
     }
 
-    let sub_total = AtomicU64::new(0);
-    WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
-        .for_each(|result| {
-            let Ok(entry) = result else { return };
-            if cancelled.load(Ordering::Relaxed) {
-                return;
-            }
-            let file_type = entry.file_type();
-            if file_type.is_dir() || file_type.is_symlink() {
-                return;
-            }
-            if let Ok(meta) = entry.metadata() {
-                files.fetch_add(1, Ordering::Relaxed);
-                bytes.fetch_add(meta.len(), Ordering::Relaxed);
-                sub_total.fetch_add(meta.len(), Ordering::Relaxed);
-            }
-        });
-    sub_total.load(Ordering::Relaxed)
+    /// 验证计数管线:entry_size 现在写进 ScanState,重构时很容易把计数写丢
+    #[test]
+    fn entry_size_accumulates_into_state() {
+        let root = fixture("scanner-count");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("top.bin"), vec![7u8; 100]).unwrap();
+        std::fs::write(root.join("a/one.bin"), vec![7u8; 200]).unwrap();
+        std::fs::write(root.join("a/b/two.bin"), vec![7u8; 300]).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let state = ScanState::new();
+        let stats = entry_size(&root, &cancelled, &state);
+
+        assert_eq!(stats.files, 3);
+        assert_eq!(stats.bytes, 600);
+        assert!(stats.is_complete());
+        // 实时计数器同步累加,进度界面靠它在大目录期间也能显示变化
+        assert_eq!(state.files_scanned.load(Ordering::Relaxed), 3);
+        assert_eq!(state.bytes_scanned.load(Ordering::Relaxed), 600);
+        assert_eq!(state.incomplete.load(Ordering::Relaxed), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 符号链接既不能重复计数,也不能成环
+    #[cfg(unix)]
+    #[test]
+    fn symlink_is_not_followed() {
+        let root = fixture("scanner-link");
+        std::fs::write(root.join("real.bin"), vec![7u8; 500]).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let state = ScanState::new();
+        let stats = entry_size(&root, &cancelled, &state);
+
+        assert_eq!(stats.files, 1, "回环符号链接不应导致重复计数");
+        assert_eq!(stats.bytes, 500);
+        assert_eq!(state.files_scanned.load(Ordering::Relaxed), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 并发扫描多个顶层子项时计数不能丢失。
+    /// 回归:jwalk 版本在这里会拿到 ThreadpoolBusy 并静默返回 0。
+    #[test]
+    fn parallel_children_are_all_counted() {
+        let root = fixture("scanner-parallel");
+        let dirs: Vec<PathBuf> = (0..12)
+            .map(|i| {
+                let d = root.join(format!("d{i}"));
+                std::fs::create_dir_all(&d).unwrap();
+                for j in 0..10 {
+                    std::fs::write(d.join(format!("f{j}")), vec![0u8; 50]).unwrap();
+                }
+                d
+            })
+            .collect();
+
+        let cancelled = AtomicBool::new(false);
+        let state = ScanState::new();
+        let results: Vec<walk::TreeStats> = dirs
+            .par_iter()
+            .map(|d| entry_size(d, &cancelled, &state))
+            .collect();
+
+        for (i, s) in results.iter().enumerate() {
+            assert_eq!(s.files, 10, "第 {i} 个子项文件数不对: {s:?}");
+            assert_eq!(s.bytes, 500, "第 {i} 个子项字节数不对: {s:?}");
+            assert!(s.is_complete(), "第 {i} 个子项统计不完整: {s:?}");
+        }
+        assert_eq!(state.files_scanned.load(Ordering::Relaxed), 120);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

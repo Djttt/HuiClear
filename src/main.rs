@@ -5,6 +5,7 @@ mod commands;
 mod rules;
 mod safety;
 mod scanner;
+mod walk;
 
 fn main() {
     tauri::Builder::default()

@@ -257,3 +257,25 @@ tr.blocked td.name { color: #64748b; text-decoration: line-through; }
   white-space: nowrap;
 }
 .rule-size { color: #a5b4fc; white-space: nowrap; min-width: 72px; text-align: right; }
+
+/* 扫描进行中:进度条加流动条纹。
+   百分比只反映已完成的顶层子项,单个大目录期间它会长时间不动 ——
+   条纹 + 上面跳动的字节/文件数才是「还在干活」的真实信号。 */
+.progress-fill.active {
+  background-image: linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.18) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255, 255, 255, 0.18) 50%,
+    rgba(255, 255, 255, 0.18) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 24px 24px;
+  animation: stripe 0.8s linear infinite;
+}
+@keyframes stripe {
+  from { background-position: 0 0; }
+  to { background-position: 24px 0; }
+}

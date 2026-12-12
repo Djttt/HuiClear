@@ -9,7 +9,6 @@
 
 use std::path::{Path, PathBuf};
 
-use jwalk::WalkDir;
 use serde::Serialize;
 
 /// 预览中的单个条目
@@ -135,33 +134,10 @@ pub fn protection_reason(path: &Path) -> Option<String> {
     None
 }
 
-/// 递归统计路径占用大小(不跟随符号链接,避免重复计数与环)
+/// 递归统计路径占用大小(委托给 walk 模块,不再自己遍历)
 fn size_of(path: &Path) -> u64 {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(_) => return 0,
-    };
-    if meta.is_file() {
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
-    }
-    let mut total = 0u64;
-    WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
-        .for_each(|r| {
-            let Ok(entry) = r else { return };
-            let ft = entry.file_type();
-            if ft.is_dir() || ft.is_symlink() {
-                return;
-            }
-            if let Ok(m) = entry.metadata() {
-                total += m.len();
-            }
-        });
-    total
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    crate::walk::size_of_tree(path, &cancelled, None).bytes
 }
 
 /// 删除前预览:逐项检查存在性、大小与保护状态。只读操作,不动任何文件。
@@ -317,11 +293,14 @@ mod tests {
         assert!(protection_reason(Path::new("/")).is_some());
     }
 
-    /// 测试夹具放在 target/ 下:避开 /private/var(受保护),也不污染用户目录
-    fn temp_junk_file() -> PathBuf {
+    /// 测试夹具放在 target/ 下:避开 /private/var(受保护),也不污染用户目录。
+    /// `name` 必须每个测试唯一 —— 同一测试二进制里所有测试共享同一个进程 id,
+    /// 只靠 pid 区分的话并行测试会互相抢同一个文件。
+    fn temp_junk_file(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/huiclear-test")
-            .join(std::process::id().to_string());
+            .join(format!("{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("junk.bin");
         std::fs::write(&file, vec![0u8; 4096]).unwrap();
@@ -330,7 +309,7 @@ mod tests {
 
     #[test]
     fn preview_reports_size_and_allows_junk_file() {
-        let file = temp_junk_file();
+        let file = temp_junk_file("preview-size");
         let p = preview(&[file.to_string_lossy().to_string()]);
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].blocked_reason, None);
@@ -358,7 +337,7 @@ mod tests {
     /// 端到端:真的走一次系统回收站(只动测试自己造的临时文件)
     #[test]
     fn trash_round_trip() {
-        let file = temp_junk_file();
+        let file = temp_junk_file("trash-round-trip");
         trash::delete(&file).expect("trash::delete failed");
         assert!(!file.exists(), "文件应已离开原位置");
     }

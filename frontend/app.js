@@ -73,6 +73,7 @@ function showScanUi() {
   actionBar.hidden = true;
   progressBox.hidden = false;
   progressFill.style.width = "0%";
+  progressFill.classList.remove("active");
   progressText.textContent = "准备扫描…";
   progressStats.textContent = "";
   cancelBtn.hidden = false;
@@ -307,19 +308,26 @@ trashRulesBtn.addEventListener("click", () => {
 eventBus.listen("scan-progress", (e) => {
   const p = e.payload;
   if (p.scan_id !== activeScanId) return;
+
+  // 进度条只能反映「已完成的顶层子项」—— 我们没法预先知道总字节数,
+  // 所以不编造百分比。真正说明「没卡死」的是下面这行一直在跳的数字。
   const pct = p.total_children > 0
     ? Math.round((p.done_children / p.total_children) * 100)
     : 0;
-  progressFill.style.width = pct + "%";
-  progressText.textContent = `扫描中 ${pct}%(${p.done_children}/${p.total_children} 个子项)`;
+  progressFill.style.width = `${Math.max(pct, 2)}%`;
+  progressFill.classList.add("active");
+  progressText.textContent =
+    `已完成 ${p.done_children}/${p.total_children} 个子项 · ${(p.elapsed_ms / 1000).toFixed(1)}s`;
   progressStats.textContent =
-    `${formatBytes(p.bytes_scanned)} · ${p.files_scanned} 个文件 · ${truncate(p.current, 60)}`;
+    `${formatBytes(p.bytes_scanned)} · ${p.files_scanned} 个文件 · ` +
+    `${formatBytes(p.bytes_per_sec)}/s · ${truncate(p.current, 50)}`;
 });
 
 eventBus.listen("scan-finished", (e) => {
   const f = e.payload;
   if (f.scan_id !== activeScanId) return;
   resetUi();
+  progressFill.classList.remove("active");
 
   if (f.cancelled) {
     placeholder.hidden = false;
@@ -337,6 +345,15 @@ eventBus.listen("scan-finished", (e) => {
   actionBar.hidden = false;
   selectAll.checked = false;
   updateSelection();
+
+  // 有目录读不到(通常是无权限)时,总量是低估的 —— 必须说出来,
+  // 否则用户会以为「这里没东西可清」
+  if (f.incomplete > 0) {
+    errorBox.hidden = false;
+    errorBox.textContent =
+      `有 ${f.incomplete} 个目录无法读取(通常是无权限),上面的总量偏低。` +
+      `需要更完整的结果请以管理员权限运行。`;
+  }
 
   tbody.replaceChildren(
     ...f.entries.map((entry) => {

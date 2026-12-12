@@ -10,13 +10,26 @@ AI 驱动的跨平台磁盘清理工具(Mac / Windows),Rust + Tauri 2。
    ▼
 Rust 后端 (src/)
  ├── commands/  命令层(scan_directory 等)
- ├── scanner/   扫描引擎(并行遍历 + 缓存,当前为占位实现)
+ ├── scanner/   扫描引擎(rayon 并行 + 独立进度 ticker + 取消)
  ├── rules/     规则引擎(平台缓存路径表,并行测量大小)
+ ├── walk/      目录树遍历(rayon 递归统计,scanner/safety/rules 共用)
  ├── ai/        AI 层(Ollama 本地模型:去重、自然语言、建议)
  └── safety/    安全层(回收站删除、白名单、预览确认、审计日志)
 ```
 
 核心原则:**AI 永远不直接删文件**,所有删除走系统回收站 + 用户确认。
+
+## 目录遍历(为什么移除了 jwalk)
+
+`src/walk.rs` 用 rayon 自己做递归统计。原先三处(scanner / safety / rules)
+各写了一遍 jwalk 遍历,问题是:jwalk 0.8 的并行读目录跑在一个**全局 rayon 池**上,
+而本项目 scanner 自己也在 rayon 里并行下钻 —— 池子饱和时 jwalk 返回
+`ThreadpoolBusy`,而代码写的是 `let Ok(entry) = result else { return }`,
+把它当成「这个文件读不了」悄悄吞掉,**目录会被报成 0 字节**。
+对清理工具来说这就是「告诉用户这里没东西可清」。
+
+现在:全程只有一个 rayon 池,不存在饱和;读不到的目录计入 `TreeStats::errors`,
+扫描完若 `incomplete > 0` 会在界面上明确提示总量偏低,而不是默默给个错数字。
 
 ## 规则引擎
 
@@ -75,5 +88,6 @@ cargo run        # 开发运行(debug,前端从 frontend/ 目录实时加载)
 - [x] 扫描引擎升级(jwalk 并行 + 进度事件推送 + 取消)
 - [x] 安全层(回收站删除 + 路径白名单 + 预览确认 + 审计日志)
 - [x] 规则引擎(macOS / Windows 真实缓存路径表 + 并行大小测量)
+- [x] 进度改为独立 ticker 推送(大目录期间不再静止)
 - [ ] 扫描引擎升级(增量缓存)
 - [ ] AI 层(Ollama 接入)
