@@ -191,3 +191,41 @@ pub fn check_ollama() -> bool {
         .into_iter()
         .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok())
 }
+
+#[cfg(test)]
+mod tests {
+    /// 前端 `invoke("x")` 的每个命令都必须在 `invoke_handler!` 里注册过。
+    ///
+    /// 漏注册在编译期完全看不出来 —— 前端只会拿到一个 "command not found" 的错误,
+    /// 如果那个调用被 try/catch 包着,界面上就只是少一块东西,没有任何提示。
+    /// 这个测试就是为了把这类静默失败变成红灯。
+    #[test]
+    fn every_frontend_command_is_registered() {
+        let js = include_str!("../frontend/app.js");
+        let handler = include_str!("main.rs");
+
+        let mut called: Vec<String> = Vec::new();
+        let mut rest = js;
+        while let Some(i) = rest.find("invoke(\"") {
+            let after = &rest[i + 8..];
+            match after.find('"') {
+                Some(end) => called.push(after[..end].to_string()),
+                None => break,
+            }
+            rest = &rest[i + 8..];
+        }
+
+        assert!(!called.is_empty(), "没找到任何 invoke 调用,测试本身失效了");
+
+        let mut missing = vec![];
+        for name in &called {
+            if !handler.contains(&format!("commands::{name},")) {
+                missing.push(name.clone());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "前端调用了但未注册的命令: {missing:?}(加到 main.rs 的 invoke_handler!)"
+        );
+    }
+}

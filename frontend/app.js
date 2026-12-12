@@ -564,7 +564,7 @@ async function loadSystemInfo() {
     $("osLine").textContent = info.platform;
 
     if (!info.disk) {
-      // 读不到就不显示这一栏,而不是显示一个假的 0
+      // 系统确实没报容量:整栏隐藏,不留一个假的 0
       $("sysInfo").hidden = true;
       return;
     }
@@ -576,8 +576,12 @@ async function loadSystemInfo() {
     fill.classList.toggle("low", info.disk.is_low);
     $("diskLine").textContent =
       `可用 ${formatBytes(info.disk.available_bytes)} / ${formatBytes(info.disk.total_bytes)}`;
-  } catch {
-    $("sysInfo").hidden = true;
+  } catch (err) {
+    // 读取失败必须看得见。悄悄隐藏等于把故障藏起来 —— 之前
+    // get_system_info 漏注册就是这么消失的,没有任何提示。
+    $("sysInfo").hidden = false;
+    $("diskLine").textContent = "系统信息读取失败";
+    $("osLine").textContent = String(err).slice(0, 60);
   }
 }
 

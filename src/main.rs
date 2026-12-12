@@ -26,6 +26,7 @@ fn main() {
             commands::update_settings,
             commands::get_history,
             commands::check_ollama,
+            commands::get_system_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HuiClear");
