@@ -1,0 +1,19 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod ai;
+mod commands;
+mod rules;
+mod safety;
+mod scanner;
+
+fn main() {
+    tauri::Builder::default()
+        .manage(scanner::ScanRegistry::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::start_scan,
+            commands::cancel_scan,
+            commands::get_default_scan_path,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running HuiClear");
+}

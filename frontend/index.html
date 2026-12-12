@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>HuiClear</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <div class="title">HuiClear <span class="subtitle">AI 磁盘清理</span></div>
+    <div class="ai-status" id="aiStatus">本地模型:未连接</div>
+  </header>
+
+  <main>
+    <section class="toolbar">
+      <input id="scanPath" type="text" placeholder="输入目录路径,例如 ~/Library/Caches" />
+      <button id="scanBtn">扫描</button>
+      <button id="cancelBtn" class="cancel-btn" hidden>取消</button>
+    </section>
+
+    <section class="progress" id="progressBox" hidden>
+      <div class="progress-text" id="progressText">准备扫描…</div>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="progress-stats" id="progressStats"></div>
+    </section>
+
+    <section class="summary" id="summary" hidden>
+      <div class="summary-total" id="totalSize">—</div>
+      <div class="summary-root" id="scanRoot">—</div>
+    </section>
+
+    <section class="error" id="errorBox" hidden></section>
+
+    <section class="results">
+      <table id="resultTable" hidden>
+        <thead>
+          <tr><th class="col-name">名称</th><th class="col-size">大小</th></tr>
+        </thead>
+        <tbody id="resultBody"></tbody>
+      </table>
+      <div class="placeholder" id="placeholder">输入目录路径后点击「扫描」开始</div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
