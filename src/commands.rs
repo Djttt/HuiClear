@@ -62,3 +62,24 @@ pub fn get_default_scan_path() -> String {
     let key = "HOME";
     std::env::var(key).unwrap_or_else(|_| ".".into())
 }
+
+/// 删除前预览:检查选中路径的大小与保护状态。只读,不动文件。
+#[tauri::command]
+pub fn preview_trash(paths: Vec<String>) -> Result<crate::safety::Preview, String> {
+    if paths.is_empty() {
+        return Err("没有选中任何条目".to_string());
+    }
+    Ok(crate::safety::preview(&paths))
+}
+
+/// 把选中路径逐项移入系统回收站
+#[tauri::command]
+pub fn delete_to_trash(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+) -> Result<crate::safety::TrashReport, String> {
+    if paths.is_empty() {
+        return Err("没有选中任何条目".to_string());
+    }
+    Ok(crate::safety::trash_paths(&app, &paths))
+}

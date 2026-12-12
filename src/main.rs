@@ -13,6 +13,8 @@ fn main() {
             commands::start_scan,
             commands::cancel_scan,
             commands::get_default_scan_path,
+            commands::preview_trash,
+            commands::delete_to_trash,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HuiClear");

@@ -34,13 +34,35 @@
     <section class="results">
       <table id="resultTable" hidden>
         <thead>
-          <tr><th class="col-name">名称</th><th class="col-size">大小</th></tr>
+          <tr>
+            <th class="col-check"><input type="checkbox" id="selectAll" title="全选 / 全不选"></th>
+            <th class="col-name">名称</th>
+            <th class="col-size">大小</th>
+          </tr>
         </thead>
         <tbody id="resultBody"></tbody>
       </table>
       <div class="placeholder" id="placeholder">输入目录路径后点击「扫描」开始</div>
     </section>
+
+    <section class="actionbar" id="actionBar" hidden>
+      <div class="selection-info" id="selectionInfo">未选中任何条目</div>
+      <button id="trashBtn" class="trash-btn" disabled>移到回收站</button>
+    </section>
   </main>
+
+  <div class="modal-backdrop" id="confirmModal" hidden>
+    <div class="modal">
+      <div class="modal-title">确认移入回收站?</div>
+      <div class="modal-summary" id="confirmSummary"></div>
+      <div class="modal-list" id="confirmList"></div>
+      <div class="modal-note">文件进入系统回收站,可从访达 / 回收站还原。</div>
+      <div class="modal-actions">
+        <button id="confirmCancel">取消</button>
+        <button id="confirmOk" class="danger">确认移动</button>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

@@ -104,3 +104,96 @@ td.name { word-break: break-all; color: #cbd5e1; }
 tr:hover td { background: #1e293b66; }
 
 .placeholder { color: #475569; font-size: 14px; text-align: center; margin-top: 60px; }
+
+/* 勾选列 */
+th.col-check, td.col-check { width: 34px; text-align: center; }
+input[type="checkbox"] { accent-color: #6366f1; cursor: pointer; width: 14px; height: 14px; }
+tr.selected td { background: #312e8133; }
+tr.blocked td.name { color: #64748b; text-decoration: line-through; }
+.badge {
+  font-size: 11px;
+  color: #fca5a5;
+  background: #7f1d1d55;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: 8px;
+}
+
+/* 底部操作条 */
+.actionbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 4px 2px;
+  border-top: 1px solid #1e293b;
+  margin-top: 8px;
+}
+.selection-info { font-size: 13px; color: #94a3b8; }
+.trash-btn {
+  background: #b91c1c;
+  border: none;
+  border-radius: 6px;
+  color: white;
+  padding: 8px 20px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.trash-btn:hover { background: #991b1b; }
+.trash-btn:disabled { background: #475569; cursor: default; }
+
+/* 确认弹窗 */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #000000aa;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+.modal {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  width: min(560px, 90vw);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+}
+.modal-title { font-size: 15px; font-weight: 600; color: #f8fafc; }
+.modal-summary { font-size: 13px; color: #a5b4fc; margin-top: 6px; }
+.modal-list {
+  margin: 12px 0;
+  overflow-y: auto;
+  border-top: 1px solid #334155;
+  border-bottom: 1px solid #334155;
+}
+.modal-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 6px 2px;
+  border-bottom: 1px solid #33415522;
+  color: #cbd5e1;
+}
+.modal-row .p { word-break: break-all; }
+.modal-row .s { color: #a5b4fc; white-space: nowrap; }
+.modal-row.blocked .p, .modal-row.blocked .s { color: #64748b; }
+.modal-note { font-size: 12px; color: #64748b; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.modal-actions button {
+  border: none;
+  border-radius: 6px;
+  padding: 8px 18px;
+  font-size: 13px;
+  cursor: pointer;
+  background: #334155;
+  color: #e2e8f0;
+}
+.modal-actions button.danger { background: #b91c1c; }
+.modal-actions button.danger:hover { background: #991b1b; }
+.modal-actions button:disabled { background: #475569; cursor: default; }
