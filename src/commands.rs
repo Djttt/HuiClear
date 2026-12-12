@@ -169,6 +169,12 @@ pub fn get_history(app: tauri::AppHandle) -> crate::history::History {
     crate::history::load(&history_path(&app))
 }
 
+/// 侧边栏的系统基本信息:根卷容量 + 平台标识
+#[tauri::command]
+pub fn get_system_info() -> crate::system::SystemInfo {
+    crate::system::collect()
+}
+
 /// 检测本机 Ollama 是否在监听默认端口。
 ///
 /// 只做 TCP 连通性判断,不发 HTTP —— AI 层还没接入,与其在界面上显示一个

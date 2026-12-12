@@ -17,6 +17,13 @@
       <button class="nav-item" data-view="settings">设置</button>
     </nav>
 
+    <div class="sysinfo" id="sysInfo" hidden>
+      <div class="sysinfo-label">磁盘</div>
+      <div class="sys-gauge"><div class="sys-gauge-fill" id="diskFill"></div></div>
+      <div class="sys-line num" id="diskLine">—</div>
+      <div class="sys-os" id="osLine">—</div>
+    </div>
+
     <div class="sidebar-foot">
       <span class="dot" id="modelDot"></span>
       <span id="modelStatus">检测中…</span>

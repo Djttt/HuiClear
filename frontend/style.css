@@ -138,6 +138,36 @@ body {
   font-weight: 600;
 }
 
+/* 侧边栏的系统信息:磁盘容量条。
+   填充色跟随语义 —— 平时是中性色,快满了才转琥珀:
+   这时候清理不再是「省点空间」,而是「快出问题了」。 */
+.sysinfo {
+  padding: 10px 8px;
+  border-top: 1px solid var(--line-soft);
+  margin-bottom: 8px;
+}
+.sysinfo-label {
+  font-size: 11px;
+  color: var(--faint);
+  margin-bottom: 6px;
+}
+.sys-gauge {
+  height: 4px;
+  background: var(--surface-2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.sys-gauge-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--muted);
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+.sys-gauge-fill.low { background: var(--risk); }
+.sys-line { font-size: 11px; color: var(--text); margin-top: 6px; }
+.sys-os { font-size: 10px; color: var(--faint); margin-top: 2px; }
+
 .sidebar-foot {
   display: flex;
   align-items: center;

@@ -8,6 +8,7 @@ mod rules;
 mod safety;
 mod scanner;
 mod settings;
+mod system;
 mod walk;
 
 fn main() {

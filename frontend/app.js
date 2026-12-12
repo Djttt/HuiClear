@@ -556,9 +556,35 @@ $("saveSettings").addEventListener("click", async () => {
   }
 });
 
+// ── 系统信息 ──────────────────────────────────────────
+
+async function loadSystemInfo() {
+  try {
+    const info = await invoke("get_system_info");
+    $("osLine").textContent = info.platform;
+
+    if (!info.disk) {
+      // 读不到就不显示这一栏,而不是显示一个假的 0
+      $("sysInfo").hidden = true;
+      return;
+    }
+    $("sysInfo").hidden = false;
+
+    const pct = Math.round(info.disk.used_ratio * 100);
+    const fill = $("diskFill");
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle("low", info.disk.is_low);
+    $("diskLine").textContent =
+      `可用 ${formatBytes(info.disk.available_bytes)} / ${formatBytes(info.disk.total_bytes)}`;
+  } catch {
+    $("sysInfo").hidden = true;
+  }
+}
+
 // ── 启动 ──────────────────────────────────────────────
 
 $("scanPath").placeholder = "输入目录路径,例如 ~ 或 ~/Downloads";
 loadSettings();
 loadRules();
+loadSystemInfo();
 checkOllama();
