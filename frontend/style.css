@@ -197,3 +197,63 @@ tr.blocked td.name { color: #64748b; text-decoration: line-through; }
 .modal-actions button.danger { background: #b91c1c; }
 .modal-actions button.danger:hover { background: #991b1b; }
 .modal-actions button:disabled { background: #475569; cursor: default; }
+
+/* 推荐清理项面板 */
+.rules {
+  flex-shrink: 0;
+  margin-bottom: 10px;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.rules-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #1e293b;
+}
+.rules-title { font-size: 13px; font-weight: 600; color: #f8fafc; }
+.rules-total { font-size: 12px; color: #a5b4fc; flex: 1; }
+.link-btn {
+  background: none;
+  border: none;
+  color: #818cf8;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.link-btn:hover { text-decoration: underline; }
+.trash-btn.sm { padding: 5px 14px; font-size: 12px; }
+
+.rules-list { max-height: 190px; overflow-y: auto; }
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #1e293b66;
+  font-size: 12px;
+}
+.rule-row:last-child { border-bottom: none; }
+.rule-row:hover { background: #1e293b66; }
+.rule-row.missing { opacity: 0.45; }
+.rule-main { flex: 1; min-width: 0; }
+.rule-name { color: #e2e8f0; }
+.rule-path {
+  color: #64748b;
+  font-size: 11px;
+  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rule-tag {
+  font-size: 10px;
+  color: #94a3b8;
+  background: #334155;
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.rule-size { color: #a5b4fc; white-space: nowrap; min-width: 72px; text-align: right; }

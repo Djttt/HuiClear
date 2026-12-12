@@ -24,11 +24,22 @@ const confirmSummary = document.getElementById("confirmSummary");
 const confirmList = document.getElementById("confirmList");
 const confirmCancel = document.getElementById("confirmCancel");
 const confirmOk = document.getElementById("confirmOk");
+const rulesTotal = document.getElementById("rulesTotal");
+const rulesList = document.getElementById("rulesList");
+const refreshRules = document.getElementById("refreshRules");
+const trashRulesBtn = document.getElementById("trashRulesBtn");
 
 let activeScanId = null;
 // path -> { size_bytes, name, is_dir }
 const scanned = new Map();
 const selected = new Set();
+// 推荐清理项:path -> { info, size_bytes, file_count }
+const rules = new Map();
+const selectedRules = new Set();
+// 用户手动改过勾选状态的项:重新渲染时不要把它们弹回默认值
+const touchedRules = new Set();
+// 弹窗当前待确认的路径与删除后的刷新回调
+let pendingTrash = { paths: [], afterDelete: null };
 
 function formatBytes(bytes) {
   if (bytes === 0) return "0 B";
@@ -111,7 +122,8 @@ selectAll.addEventListener("change", () => {
   updateSelection();
 });
 
-function openModal(preview) {
+function openModal(paths, preview, afterDelete) {
+  pendingTrash = { paths, afterDelete };
   confirmSummary.textContent =
     `共 ${preview.items.length} 项,其中可移动 ${formatBytes(preview.deletable_bytes)}`;
   confirmList.replaceChildren(
@@ -134,14 +146,20 @@ function openModal(preview) {
   modal.hidden = false;
 }
 
-trashBtn.addEventListener("click", async () => {
+/// 统一的删除入口:先 preview 复核,再弹窗确认
+async function requestTrash(paths, afterDelete) {
+  if (paths.length === 0) return;
   try {
-    const preview = await invoke("preview_trash", { paths: [...selected] });
-    openModal(preview);
+    const preview = await invoke("preview_trash", { paths });
+    openModal(paths, preview, afterDelete);
   } catch (err) {
     errorBox.hidden = false;
     errorBox.textContent = String(err);
   }
+}
+
+trashBtn.addEventListener("click", () => {
+  requestTrash([...selected], () => doScan());
 });
 
 confirmCancel.addEventListener("click", () => {
@@ -152,7 +170,8 @@ confirmOk.addEventListener("click", async () => {
   confirmOk.disabled = true;
   confirmOk.textContent = "移动中…";
   try {
-    const report = await invoke("delete_to_trash", { paths: [...selected] });
+    const { paths, afterDelete } = pendingTrash;
+    const report = await invoke("delete_to_trash", { paths });
     const failed = report.items.filter((i) => !i.ok);
     modal.hidden = true;
     errorBox.hidden = failed.length === 0;
@@ -160,7 +179,7 @@ confirmOk.addEventListener("click", async () => {
       ? `${failed.length} 项移动失败:` +
         failed.map((i) => `${i.path}(${i.error})`).join("; ")
       : "";
-    await doScan();
+    if (afterDelete) await afterDelete();
   } catch (err) {
     errorBox.hidden = false;
     errorBox.textContent = String(err);
@@ -168,6 +187,121 @@ confirmOk.addEventListener("click", async () => {
     confirmOk.disabled = false;
     confirmOk.textContent = "确认移动";
   }
+});
+
+// ---------- 推荐清理项 ----------
+
+const CATEGORY_LABEL = {
+  cache: "缓存",
+  logs: "日志",
+  dev_cache: "开发产物",
+  trash: "废纸篓",
+  downloads: "下载",
+};
+
+function updateRulesTotal() {
+  let bytes = 0;
+  let count = 0;
+  for (const p of selectedRules) {
+    const r = rules.get(p);
+    if (r) { bytes += r.size_bytes; count += 1; }
+  }
+  rulesTotal.textContent = count === 0
+    ? "未选中"
+    : `已选 ${count} 项 · 约 ${formatBytes(bytes)}`;
+  trashRulesBtn.disabled = count === 0;
+}
+
+function renderRules() {
+  rulesList.replaceChildren(
+    ...[...rules.values()].map(({ info, size_bytes, file_count }) => {
+      const row = document.createElement("div");
+      row.className = "rule-row" + (info.exists ? "" : " missing");
+      row.dataset.path = info.path;
+
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      const isDefault = info.exists && !info.risky;
+      box.checked = touchedRules.has(info.path)
+        ? selectedRules.has(info.path)
+        : isDefault;
+      box.addEventListener("change", () => {
+        touchedRules.add(info.path);
+        if (box.checked) selectedRules.add(info.path);
+        else selectedRules.delete(info.path);
+        updateRulesTotal();
+      });
+
+      const main = document.createElement("div");
+      main.className = "rule-main";
+      const name = document.createElement("div");
+      name.className = "rule-name";
+      name.textContent = info.name;
+      name.title = info.note;
+      const path = document.createElement("div");
+      path.className = "rule-path";
+      path.textContent = info.exists ? info.path : `${info.path}(不存在)`;
+      path.title = info.path;
+      main.append(name, path);
+
+      const tag = document.createElement("div");
+      tag.className = "rule-tag";
+      tag.textContent = info.risky
+        ? `${CATEGORY_LABEL[info.category] ?? info.category} · 需确认`
+        : (CATEGORY_LABEL[info.category] ?? info.category);
+
+      const size = document.createElement("div");
+      size.className = "rule-size";
+      size.textContent = !info.exists
+        ? "—"
+        : file_count === undefined
+          ? "测量中…"
+          : `${formatBytes(size_bytes)}${file_count ? ` · ${file_count}` : ""}`;
+
+      row.append(box, main, tag, size);
+      if (box.checked) selectedRules.add(info.path);
+      return row;
+    })
+  );
+  updateRulesTotal();
+}
+
+async function loadRules() {
+  refreshRules.disabled = true;
+  rules.clear();
+  selectedRules.clear();
+  touchedRules.clear();
+  rulesList.textContent = "";
+  rulesTotal.textContent = "扫描中…";
+  try {
+    const infos = await invoke("list_rules");
+    for (const info of infos) rules.set(info.path, { info });
+    renderRules();
+
+    const existing = [...rules.keys()].filter((p) => rules.get(p).info.exists);
+    if (existing.length === 0) {
+      rulesTotal.textContent = "没有命中任何已知缓存目录";
+      return;
+    }
+    // 大小测量放后端并行做,前端只负责回填
+    const measured = await invoke("measure_rules", { paths: existing });
+    for (const m of measured) {
+      const entry = rules.get(m.path);
+      if (entry) { entry.size_bytes = m.size_bytes; entry.file_count = m.file_count; }
+    }
+    renderRules();
+  } catch (err) {
+    errorBox.hidden = false;
+    errorBox.textContent = String(err);
+    rulesTotal.textContent = "加载失败";
+  } finally {
+    refreshRules.disabled = false;
+  }
+}
+
+refreshRules.addEventListener("click", loadRules);
+trashRulesBtn.addEventListener("click", () => {
+  requestTrash([...selectedRules], loadRules);
 });
 
 eventBus.listen("scan-progress", (e) => {
@@ -240,5 +374,9 @@ eventBus.listen("scan-finished", (e) => {
 });
 
 invoke("get_default_scan_path").then((home) => {
-  pathInput.value = home + "/Library/Caches";
+  // 不再预填 ~/Library/Caches —— 推荐清理项面板已覆盖这类路径,
+  // 预填会让人以为只能扫这一个目录
+  pathInput.placeholder = `输入目录路径,或直接用上方推荐清理项(主目录:${home})`;
 });
+
+loadRules();

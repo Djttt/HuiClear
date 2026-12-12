@@ -11,12 +11,28 @@ AI 驱动的跨平台磁盘清理工具(Mac / Windows),Rust + Tauri 2。
 Rust 后端 (src/)
  ├── commands/  命令层(scan_directory 等)
  ├── scanner/   扫描引擎(并行遍历 + 缓存,当前为占位实现)
- ├── rules/     规则引擎(已知缓存/日志模式,确定性清理)
+ ├── rules/     规则引擎(平台缓存路径表,并行测量大小)
  ├── ai/        AI 层(Ollama 本地模型:去重、自然语言、建议)
- └── safety/    安全层(回收站删除、白名单、预览确认、可撤销)
+ └── safety/    安全层(回收站删除、白名单、预览确认、审计日志)
 ```
 
 核心原则:**AI 永远不直接删文件**,所有删除走系统回收站 + 用户确认。
+
+## 规则引擎
+
+`src/rules/mod.rs` 里是一张**数据表**,不是一堆判断逻辑 —— 每条规则只有
+id / 名称 / 分类 / 路径模板 / 说明 / `risky` 标记:
+
+- 路径模板支持 `~` 与 `%VAR%`(环境变量),运行时展开;展开不了的占位符原样保留,
+  不会退化成空串去误删根目录
+- `risky: true` 的项(下载目录、模拟器设备数据)前端默认不勾选
+- `list_rules` 只做 stat,打开面板不等磁盘;`measure_rules` 用 rayon 并行测量,
+  并跑在 `spawn_blocking` 上 —— Tauri 2 的同步命令在主线程执行,
+  直接扫几 GB 的缓存目录会冻结整个窗口
+
+macOS 收录 14 条(用户缓存、Xcode DerivedData、模拟器缓存、用户日志、
+Homebrew / npm / Yarn / pip / Gradle / Cargo 缓存、废纸篓、下载),
+Windows 收录 9 条(临时目录、崩溃转储、npm / pip / Gradle / Cargo 缓存等)。
 
 ## 删除流程
 
@@ -58,6 +74,6 @@ cargo run        # 开发运行(debug,前端从 frontend/ 目录实时加载)
 - [x] 目录扫描命令 + 结果列表 UI
 - [x] 扫描引擎升级(jwalk 并行 + 进度事件推送 + 取消)
 - [x] 安全层(回收站删除 + 路径白名单 + 预览确认 + 审计日志)
+- [x] 规则引擎(macOS / Windows 真实缓存路径表 + 并行大小测量)
 - [ ] 扫描引擎升级(增量缓存)
-- [ ] 规则引擎(已知缓存路径表)
 - [ ] AI 层(Ollama 接入)

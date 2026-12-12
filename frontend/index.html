@@ -31,6 +31,16 @@
 
     <section class="error" id="errorBox" hidden></section>
 
+    <section class="rules" id="rulesBox">
+      <div class="rules-head">
+        <div class="rules-title">推荐清理项</div>
+        <div class="rules-total" id="rulesTotal">—</div>
+        <button id="refreshRules" class="link-btn">重新扫描</button>
+        <button id="trashRulesBtn" class="trash-btn sm" disabled>移到回收站</button>
+      </div>
+      <div class="rules-list" id="rulesList"></div>
+    </section>
+
     <section class="results">
       <table id="resultTable" hidden>
         <thead>

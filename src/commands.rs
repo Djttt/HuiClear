@@ -65,21 +65,45 @@ pub fn get_default_scan_path() -> String {
 
 /// 删除前预览:检查选中路径的大小与保护状态。只读,不动文件。
 #[tauri::command]
-pub fn preview_trash(paths: Vec<String>) -> Result<crate::safety::Preview, String> {
+pub async fn preview_trash(paths: Vec<String>) -> Result<crate::safety::Preview, String> {
     if paths.is_empty() {
         return Err("没有选中任何条目".to_string());
     }
-    Ok(crate::safety::preview(&paths))
+    tauri::async_runtime::spawn_blocking(move || crate::safety::preview(&paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// 把选中路径逐项移入系统回收站
 #[tauri::command]
-pub fn delete_to_trash(
+pub async fn delete_to_trash(
     app: tauri::AppHandle,
     paths: Vec<String>,
 ) -> Result<crate::safety::TrashReport, String> {
     if paths.is_empty() {
         return Err("没有选中任何条目".to_string());
     }
-    Ok(crate::safety::trash_paths(&app, &paths))
+    tauri::async_runtime::spawn_blocking(move || crate::safety::trash_paths(&app, &paths))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 列出内置清理规则及其存在性(只 stat,不测量大小)
+#[tauri::command]
+pub fn list_rules() -> Vec<crate::rules::RuleInfo> {
+    crate::rules::list_rules()
+}
+
+/// 并行测量规则路径的大小。
+///
+/// 用 async + spawn_blocking:Tauri 2 里同步命令跑在主线程上,
+/// 直接扫几个 GB 的缓存目录会把整个窗口卡死。
+#[tauri::command]
+pub async fn measure_rules(paths: Vec<String>) -> Result<Vec<crate::rules::Measured>, String> {
+    if paths.is_empty() {
+        return Err("没有可测量的路径".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::rules::measure_rules(&paths))
+        .await
+        .map_err(|e| e.to_string())
 }
