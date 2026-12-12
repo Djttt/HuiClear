@@ -1,57 +1,29 @@
 const { invoke } = window.__TAURI__.core;
 const eventBus = window.__TAURI__.event;
 
-const pathInput = document.getElementById("scanPath");
-const scanBtn = document.getElementById("scanBtn");
-const cancelBtn = document.getElementById("cancelBtn");
-const progressBox = document.getElementById("progressBox");
-const progressText = document.getElementById("progressText");
-const progressFill = document.getElementById("progressFill");
-const progressStats = document.getElementById("progressStats");
-const summary = document.getElementById("summary");
-const totalSize = document.getElementById("totalSize");
-const scanRoot = document.getElementById("scanRoot");
-const errorBox = document.getElementById("errorBox");
-const table = document.getElementById("resultTable");
-const tbody = document.getElementById("resultBody");
-const placeholder = document.getElementById("placeholder");
-const actionBar = document.getElementById("actionBar");
-const selectionInfo = document.getElementById("selectionInfo");
-const trashBtn = document.getElementById("trashBtn");
-const selectAll = document.getElementById("selectAll");
-const modal = document.getElementById("confirmModal");
-const confirmSummary = document.getElementById("confirmSummary");
-const confirmList = document.getElementById("confirmList");
-const confirmCancel = document.getElementById("confirmCancel");
-const confirmOk = document.getElementById("confirmOk");
-const rulesTotal = document.getElementById("rulesTotal");
-const rulesList = document.getElementById("rulesList");
-const refreshRules = document.getElementById("refreshRules");
-const rescanBtn = document.getElementById("rescanBtn");
-const cacheBadge = document.getElementById("cacheBadge");
-const trashRulesBtn = document.getElementById("trashRulesBtn");
+const $ = (id) => document.getElementById(id);
 
-let activeScanId = null;
-// path -> { size_bytes, name, is_dir }
-const scanned = new Map();
-const selected = new Set();
-// 推荐清理项:path -> { info, size_bytes, file_count }
-const rules = new Map();
+// ── 状态 ──────────────────────────────────────────────
+// 每个视图自己维护选择,互不干扰 —— 之前两个选择状态同时显示,
+// 一个说「已选 10 项」一个说「未选中任何条目」,看着就矛盾。
+const rules = new Map();        // path -> { info, size_bytes, file_count }
 const selectedRules = new Set();
-// 用户手动改过勾选状态的项:重新渲染时不要把它们弹回默认值
-const touchedRules = new Set();
-// 弹窗当前待确认的路径与删除后的刷新回调
+const touchedRules = new Set(); // 用户手动改过的,重新渲染时不弹回默认值
+
+const scanned = new Map();      // path -> entry
+const selectedScan = new Set();
+let activeScanId = null;
+
 let pendingTrash = { paths: [], afterDelete: null };
+let settings = null;
+
+// ── 工具 ──────────────────────────────────────────────
 
 function formatBytes(bytes) {
-  if (bytes === 0) return "0 B";
+  if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(Math.floor(Math.log2(bytes) / 10), units.length - 1);
   return (bytes / 2 ** (10 * i)).toFixed(i === 0 ? 0 : 1) + " " + units[i];
-}
-
-function truncate(text, max) {
-  return text.length > max ? "…" + text.slice(-max) : text;
 }
 
 function formatAge(secs) {
@@ -61,154 +33,106 @@ function formatAge(secs) {
   return `${Math.floor(secs / 86400)} 天`;
 }
 
-function updateSelection() {
-  let bytes = 0;
-  for (const p of selected) bytes += scanned.get(p)?.size_bytes ?? 0;
-
-  selectionInfo.textContent = selected.size === 0
-    ? "未选中任何条目"
-    : `已选 ${selected.size} 项 · 约 ${formatBytes(bytes)}`;
-  trashBtn.disabled = selected.size === 0;
-
-  const boxes = [...tbody.querySelectorAll("input.row-check")];
-  selectAll.checked = boxes.length > 0 && boxes.every((b) => b.checked);
+function formatTime(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function showScanUi() {
-  errorBox.hidden = true;
-  summary.hidden = true;
-  table.hidden = true;
-  placeholder.hidden = true;
-  actionBar.hidden = true;
-  progressBox.hidden = false;
-  progressFill.style.width = "0%";
-  progressFill.classList.remove("active");
-  progressText.textContent = "准备扫描…";
-  progressStats.textContent = "";
-  cancelBtn.hidden = false;
-  scanBtn.disabled = true;
-  selected.clear();
-  scanned.clear();
+function truncate(text, max) {
+  return text.length > max ? "…" + text.slice(-max) : text;
 }
 
-function resetUi() {
-  progressBox.hidden = true;
-  cancelBtn.hidden = true;
-  scanBtn.disabled = false;
-  activeScanId = null;
-}
+// ── 视图切换 ──────────────────────────────────────────
 
-async function doScan(force = false) {
-  const path = pathInput.value.trim();
-  if (!path) return;
+const VIEWS = ["clean", "scan", "history", "ai", "settings"];
 
-  showScanUi();
-  try {
-    const outcome = await invoke("start_scan", { path, top: 50, force });
-    if (outcome.kind === "cached") {
-      // 缓存结果跟着返回值走,不走事件 —— 避免事件比 scan_id 先到的竞态
-      resetUi();
-      renderFinished(outcome.finished);
-    } else {
-      activeScanId = outcome.scan_id;
-    }
-  } catch (err) {
-    resetUi();
-    errorBox.hidden = false;
-    errorBox.textContent = String(err);
+function showView(name) {
+  for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
+  for (const btn of document.querySelectorAll(".nav-item")) {
+    btn.classList.toggle("is-active", btn.dataset.view === name);
   }
+  // 记录页和设置页是按需加载的,切过去才读盘
+  if (name === "history") loadHistory();
+  if (name === "settings") loadSettings();
 }
 
-scanBtn.addEventListener("click", () => doScan(false));
-// 缓存不保证反映深层变动,所以永远给一个绕过它的入口
-rescanBtn.addEventListener("click", () => doScan(true));
-pathInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") doScan(false);
-});
-cancelBtn.addEventListener("click", () => {
-  if (activeScanId) invoke("cancel_scan", { scanId: activeScanId });
+$("nav").addEventListener("click", (e) => {
+  const btn = e.target.closest(".nav-item");
+  if (btn) showView(btn.dataset.view);
 });
 
-selectAll.addEventListener("change", () => {
-  const boxes = [...tbody.querySelectorAll("input.row-check")];
-  boxes.forEach((box) => {
-    box.checked = selectAll.checked;
-    const row = box.closest("tr");
-    row.classList.toggle("selected", selectAll.checked);
-    if (selectAll.checked) selected.add(row.dataset.path);
-    else selected.delete(row.dataset.path);
-  });
-  updateSelection();
-});
+// ── 主题 ──────────────────────────────────────────────
 
-function openModal(paths, preview, afterDelete) {
-  pendingTrash = { paths, afterDelete };
-  confirmSummary.textContent =
-    `共 ${preview.items.length} 项,其中可移动 ${formatBytes(preview.deletable_bytes)}`;
-  confirmList.replaceChildren(
-    ...preview.items.map((it) => {
-      const row = document.createElement("div");
-      row.className = "modal-row" + (it.blocked_reason ? " blocked" : "");
-      const p = document.createElement("div");
-      p.className = "p";
-      p.textContent = it.blocked_reason
-        ? `${it.path} — ${it.blocked_reason}`
-        : it.path;
-      const sz = document.createElement("div");
-      sz.className = "s";
-      sz.textContent = it.exists ? formatBytes(it.size_bytes) : "—";
-      row.append(p, sz);
-      return row;
-    })
-  );
-  confirmOk.disabled = preview.deletable_bytes === 0;
-  modal.hidden = false;
+function applyTheme(theme) {
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
 }
 
-/// 统一的删除入口:先 preview 复核,再弹窗确认
+// ── 共用的删除流程 ────────────────────────────────────
+
+/// 先 preview 复核,再弹窗确认。所有视图走这一个入口。
 async function requestTrash(paths, afterDelete) {
   if (paths.length === 0) return;
   try {
     const preview = await invoke("preview_trash", { paths });
-    openModal(paths, preview, afterDelete);
+    pendingTrash = { paths, afterDelete };
+
+    $("confirmSummary").textContent =
+      `共 ${preview.items.length} 项,其中可移动 ${formatBytes(preview.deletable_bytes)}`;
+    $("confirmList").replaceChildren(
+      ...preview.items.map((it) => {
+        const row = document.createElement("div");
+        row.className = "modal-row" + (it.blocked_reason ? " blocked" : "");
+        const p = document.createElement("div");
+        p.className = "p";
+        p.textContent = it.blocked_reason ? `${it.path} — ${it.blocked_reason}` : it.path;
+        const s = document.createElement("div");
+        s.className = "s";
+        s.textContent = it.exists ? formatBytes(it.size_bytes) : "—";
+        row.append(p, s);
+        return row;
+      })
+    );
+    $("confirmOk").disabled = preview.deletable_bytes === 0;
+    $("confirmModal").hidden = false;
   } catch (err) {
-    errorBox.hidden = false;
-    errorBox.textContent = String(err);
+    notify(String(err));
   }
 }
 
-trashBtn.addEventListener("click", () => {
-  requestTrash([...selected], () => doScan());
-});
+$("confirmCancel").addEventListener("click", () => { $("confirmModal").hidden = true; });
 
-confirmCancel.addEventListener("click", () => {
-  modal.hidden = true;
-});
-
-confirmOk.addEventListener("click", async () => {
-  confirmOk.disabled = true;
-  confirmOk.textContent = "移动中…";
+$("confirmOk").addEventListener("click", async () => {
+  const ok = $("confirmOk");
+  ok.disabled = true;
+  ok.textContent = "移动中…";
   try {
     const { paths, afterDelete } = pendingTrash;
     const report = await invoke("delete_to_trash", { paths });
     const failed = report.items.filter((i) => !i.ok);
-    modal.hidden = true;
-    errorBox.hidden = failed.length === 0;
-    errorBox.textContent = failed.length
-      ? `${failed.length} 项移动失败:` +
-        failed.map((i) => `${i.path}(${i.error})`).join("; ")
-      : "";
+    $("confirmModal").hidden = true;
+    if (failed.length) {
+      notify(`${failed.length} 项移动失败:` + failed.map((i) => `${i.path}(${i.error})`).join("; "));
+    }
     if (afterDelete) await afterDelete();
   } catch (err) {
-    errorBox.hidden = false;
-    errorBox.textContent = String(err);
+    notify(String(err));
   } finally {
-    confirmOk.disabled = false;
-    confirmOk.textContent = "确认移动";
+    ok.disabled = false;
+    ok.textContent = "确认移动";
   }
 });
 
-// ---------- 推荐清理项 ----------
+function notify(msg) {
+  // 复用扫描视图的提示条:错误只有一个展示位,避免到处冒 toast
+  showView("scan");
+  $("errorBox").hidden = false;
+  $("errorBox").textContent = msg;
+}
+
+// ── 清理视图 ──────────────────────────────────────────
 
 const CATEGORY_LABEL = {
   cache: "缓存",
@@ -218,90 +142,108 @@ const CATEGORY_LABEL = {
   downloads: "下载",
 };
 
-function updateRulesTotal() {
-  let bytes = 0;
-  let count = 0;
-  for (const p of selectedRules) {
-    const r = rules.get(p);
-    if (r) { bytes += r.size_bytes; count += 1; }
+function updateCleanHero() {
+  let selBytes = 0;
+  let totalBytes = 0;
+  let selCount = 0;
+  let measured = 0;
+
+  for (const { info, size_bytes, file_count } of rules.values()) {
+    if (file_count !== undefined) measured += size_bytes;
+    if (selectedRules.has(info.path)) {
+      selBytes += size_bytes;
+      selCount += 1;
+    }
   }
-  rulesTotal.textContent = count === 0
-    ? "未选中"
-    : `已选 ${count} 项 · 约 ${formatBytes(bytes)}`;
-  trashRulesBtn.disabled = count === 0;
+
+  $("reclaimNum").textContent = formatBytes(selBytes);
+  // 没选东西时别用玉色 —— 「可回收 0」不是好消息,是个中性状态
+  $("reclaimNum").classList.toggle("is-zero", selBytes === 0);
+  $("gaugeFill").style.width =
+    measured > 0 ? `${Math.min(100, (selBytes / measured) * 100)}%` : "0%";
+
+  const parts = [`本机已知缓存共 ${formatBytes(measured)}`, `${rules.size} 条规则`];
+  if (selCount) parts.push(`已选 ${selCount} 项`);
+  $("reclaimMeta").textContent = parts.join(" · ");
+
+  $("trashRulesBtn").disabled = selCount === 0;
 }
 
 function renderRules() {
-  rulesList.replaceChildren(
-    ...[...rules.values()].map(({ info, size_bytes, file_count }) => {
-      const row = document.createElement("div");
-      row.className = "rule-row" + (info.exists ? "" : " missing");
-      row.dataset.path = info.path;
+  const frag = [...rules.values()].map(({ info, size_bytes, file_count }) => {
+    const row = document.createElement("div");
+    row.className = "row" + (info.exists ? "" : " is-missing");
+    row.dataset.path = info.path;
 
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      const isDefault = info.exists && !info.risky;
-      box.checked = touchedRules.has(info.path)
-        ? selectedRules.has(info.path)
-        : isDefault;
-      box.addEventListener("change", () => {
-        touchedRules.add(info.path);
-        if (box.checked) selectedRules.add(info.path);
-        else selectedRules.delete(info.path);
-        updateRulesTotal();
-      });
-
-      const main = document.createElement("div");
-      main.className = "rule-main";
-      const name = document.createElement("div");
-      name.className = "rule-name";
-      name.textContent = info.name;
-      name.title = info.note;
-      const path = document.createElement("div");
-      path.className = "rule-path";
-      path.textContent = info.exists ? info.path : `${info.path}(不存在)`;
-      path.title = info.path;
-      main.append(name, path);
-
-      const tag = document.createElement("div");
-      tag.className = "rule-tag";
-      tag.textContent = info.risky
-        ? `${CATEGORY_LABEL[info.category] ?? info.category} · 需确认`
-        : (CATEGORY_LABEL[info.category] ?? info.category);
-
-      const size = document.createElement("div");
-      size.className = "rule-size";
-      size.textContent = !info.exists
-        ? "—"
-        : file_count === undefined
-          ? "测量中…"
-          : `${formatBytes(size_bytes)}${file_count ? ` · ${file_count}` : ""}`;
-
-      row.append(box, main, tag, size);
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    const isDefault = info.exists && !info.risky;
+    box.checked = touchedRules.has(info.path) ? selectedRules.has(info.path) : isDefault;
+    box.disabled = !info.exists;
+    box.addEventListener("change", () => {
+      touchedRules.add(info.path);
       if (box.checked) selectedRules.add(info.path);
-      return row;
-    })
-  );
-  updateRulesTotal();
+      else selectedRules.delete(info.path);
+      row.classList.toggle("is-selected", box.checked);
+      updateCleanHero();
+    });
+
+    const main = document.createElement("div");
+    main.className = "row-main";
+    const name = document.createElement("div");
+    name.className = "row-name";
+    name.textContent = info.name;
+    name.title = info.note;
+    const path = document.createElement("div");
+    path.className = "row-path";
+    path.textContent = info.exists ? info.path : `${info.path}(不存在)`;
+    path.title = info.path;
+    main.append(name, path);
+
+    const tag = document.createElement("div");
+    tag.className = "tag" + (info.risky ? " warn" : "");
+    const cat = CATEGORY_LABEL[info.category] ?? info.category;
+    tag.textContent = info.risky ? `${cat} · 需确认` : cat;
+
+    const size = document.createElement("div");
+    size.className = "row-size num";
+    if (!info.exists) {
+      size.textContent = "—";
+    } else if (file_count === undefined) {
+      size.textContent = "测量中…";
+    } else {
+      size.innerHTML = `${formatBytes(size_bytes)}<span class="count">${file_count}</span>`;
+    }
+
+    row.append(box, main, tag, size);
+    if (box.checked) {
+      selectedRules.add(info.path);
+      row.classList.add("is-selected");
+    }
+    return row;
+  });
+
+  $("rulesList").replaceChildren(...frag);
+  $("rulesEmpty").hidden = rules.size > 0;
+  updateCleanHero();
 }
 
 async function loadRules() {
-  refreshRules.disabled = true;
+  $("refreshRules").disabled = true;
   rules.clear();
   selectedRules.clear();
   touchedRules.clear();
-  rulesList.textContent = "";
-  rulesTotal.textContent = "扫描中…";
+  $("rulesList").textContent = "";
+  $("reclaimMeta").textContent = "正在测量本机缓存…";
+
   try {
     const infos = await invoke("list_rules");
     for (const info of infos) rules.set(info.path, { info });
     renderRules();
 
-    const existing = [...rules.keys()].filter((p) => rules.get(p).info.exists);
-    if (existing.length === 0) {
-      rulesTotal.textContent = "没有命中任何已知缓存目录";
-      return;
-    }
+    const existing = [...rules.values()].filter((r) => r.info.exists).map((r) => r.info.path);
+    if (existing.length === 0) return;
+
     // 大小测量放后端并行做,前端只负责回填
     const measured = await invoke("measure_rules", { paths: existing });
     for (const m of measured) {
@@ -310,88 +252,166 @@ async function loadRules() {
     }
     renderRules();
   } catch (err) {
-    errorBox.hidden = false;
-    errorBox.textContent = String(err);
-    rulesTotal.textContent = "加载失败";
+    $("reclaimMeta").textContent = `加载失败:${err}`;
   } finally {
-    refreshRules.disabled = false;
+    $("refreshRules").disabled = false;
   }
 }
 
-refreshRules.addEventListener("click", loadRules);
-trashRulesBtn.addEventListener("click", () => {
+$("refreshRules").addEventListener("click", loadRules);
+$("trashRulesBtn").addEventListener("click", () => {
   requestTrash([...selectedRules], loadRules);
+});
+
+// ── 扫描视图 ──────────────────────────────────────────
+
+function updateScanSelection() {
+  let bytes = 0;
+  for (const p of selectedScan) bytes += scanned.get(p)?.size_bytes ?? 0;
+  $("selectionInfo").textContent = selectedScan.size === 0
+    ? "未选中任何条目"
+    : `已选 ${selectedScan.size} 项 · ${formatBytes(bytes)}`;
+  $("trashBtn").disabled = selectedScan.size === 0;
+
+  const boxes = [...$("resultBody").querySelectorAll("input.row-check")];
+  $("selectAll").checked = boxes.length > 0 && boxes.every((b) => b.checked);
+}
+
+function showScanUi() {
+  $("errorBox").hidden = true;
+  $("summary").hidden = true;
+  $("resultTable").hidden = true;
+  $("scanPlaceholder").hidden = true;
+  $("progressBox").hidden = false;
+  $("progressFill").style.width = "0%";
+  $("progressFill").classList.remove("active");
+  $("progressText").textContent = "准备扫描…";
+  $("progressStats").textContent = "";
+  $("cancelBtn").hidden = false;
+  $("scanBtn").disabled = true;
+  selectedScan.clear();
+  scanned.clear();
+}
+
+function resetScanUi() {
+  $("progressBox").hidden = true;
+  $("cancelBtn").hidden = true;
+  $("scanBtn").disabled = false;
+  activeScanId = null;
+}
+
+async function doScan(force = false) {
+  const path = $("scanPath").value.trim();
+  if (!path) {
+    $("errorBox").hidden = false;
+    $("errorBox").textContent = "先填一个目录路径。";
+    return;
+  }
+
+  showScanUi();
+  try {
+    const outcome = await invoke("start_scan", { path, force });
+    if (outcome.kind === "cached") {
+      // 缓存结果跟着返回值走,不走事件 —— 避免事件比 scan_id 先到的竞态
+      resetScanUi();
+      renderScanResult(outcome.finished);
+    } else {
+      activeScanId = outcome.scan_id;
+    }
+  } catch (err) {
+    resetScanUi();
+    $("errorBox").hidden = false;
+    $("errorBox").textContent = String(err);
+  }
+}
+
+$("scanBtn").addEventListener("click", () => doScan(false));
+$("rescanBtn").addEventListener("click", () => doScan(true));
+$("scanPath").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") doScan(false);
+});
+$("cancelBtn").addEventListener("click", () => {
+  if (activeScanId) invoke("cancel_scan", { scanId: activeScanId });
+});
+
+$("selectAll").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  for (const box of $("resultBody").querySelectorAll("input.row-check")) {
+    box.checked = on;
+    const row = box.closest("tr");
+    row.classList.toggle("is-selected", on);
+    if (on) selectedScan.add(row.dataset.path);
+    else selectedScan.delete(row.dataset.path);
+  }
+  updateScanSelection();
+});
+
+$("trashBtn").addEventListener("click", () => {
+  requestTrash([...selectedScan], () => doScan(false));
 });
 
 eventBus.listen("scan-progress", (e) => {
   const p = e.payload;
   if (p.scan_id !== activeScanId) return;
 
-  // 进度条只能反映「已完成的顶层子项」—— 我们没法预先知道总字节数,
-  // 所以不编造百分比。真正说明「没卡死」的是下面这行一直在跳的数字。
+  // 百分比只能反映已完成的顶层子项(无法预知总字节数),不编造数字。
+  // 真正说明「没卡死」的是右边一直在跳的字节数与速率。
   const pct = p.total_children > 0
     ? Math.round((p.done_children / p.total_children) * 100)
     : 0;
-  progressFill.style.width = `${Math.max(pct, 2)}%`;
-  progressFill.classList.add("active");
-  progressText.textContent =
+  $("progressFill").style.width = `${Math.max(pct, 2)}%`;
+  $("progressFill").classList.add("active");
+  $("progressText").textContent =
     `已完成 ${p.done_children}/${p.total_children} 个子项 · ${(p.elapsed_ms / 1000).toFixed(1)}s`;
-  progressStats.textContent =
-    `${formatBytes(p.bytes_scanned)} · ${p.files_scanned} 个文件 · ` +
-    `${formatBytes(p.bytes_per_sec)}/s · ${truncate(p.current, 50)}`;
+  $("progressStats").textContent =
+    `${formatBytes(p.bytes_scanned)} · ${p.files_scanned} 个文件 · ${formatBytes(p.bytes_per_sec)}/s · ${truncate(p.current, 40)}`;
 });
 
 eventBus.listen("scan-finished", (e) => {
   const f = e.payload;
   if (f.scan_id !== activeScanId) return;
-  resetUi();
-  progressFill.classList.remove("active");
-  renderFinished(f);
+  resetScanUi();
+  renderScanResult(f);
 });
 
-/// 渲染一份扫描结果。事件路径和缓存路径共用,避免两份渲染逻辑走偏。
-function renderFinished(f) {
-  errorBox.hidden = true;
+function renderScanResult(f) {
+  $("errorBox").hidden = true;
 
   if (f.cancelled) {
-    placeholder.hidden = false;
-    placeholder.textContent = "扫描已取消";
+    $("scanPlaceholder").hidden = false;
+    $("scanPlaceholder").textContent = "扫描已取消。";
     return;
   }
 
-  summary.hidden = false;
-  totalSize.textContent = formatBytes(f.total_bytes);
-  scanRoot.textContent = f.from_cache
+  $("summary").hidden = false;
+  $("totalSize").textContent = formatBytes(f.total_bytes);
+  $("scanRoot").textContent = f.from_cache
     ? `${f.root} · ${f.files_scanned} 个文件`
     : `${f.root} · ${f.files_scanned} 个文件 · 耗时 ${(f.elapsed_ms / 1000).toFixed(1)}s`;
 
-  // 缓存命中时必须说清楚数据有多旧 —— 目录 mtime 对深层变动不敏感,
-  // 缓存里的数字可能已经不准了
+  // 缓存命中必须说清楚数据有多旧 —— 目录 mtime 对深层变动不敏感
   if (f.from_cache) {
-    cacheBadge.hidden = false;
-    cacheBadge.textContent = `缓存结果 · ${formatAge(f.cached_age_secs)}前`;
-    cacheBadge.title =
-      "目录的修改时间对深层变动不敏感,缓存可能已过期。数字有疑问就点「强制重扫」。";
+    const badge = $("cacheBadge");
+    badge.hidden = false;
+    badge.textContent = `缓存结果 · ${formatAge(f.cached_age_secs)}前`;
+    badge.title = "目录的修改时间对深层变动不敏感,缓存可能已过期。有疑问就点「强制重扫」。";
   } else {
-    cacheBadge.hidden = true;
+    $("cacheBadge").hidden = true;
   }
 
-  placeholder.hidden = true;
-  table.hidden = false;
-  actionBar.hidden = false;
-  selectAll.checked = false;
-  updateSelection();
-
-  // 有目录读不到(通常是无权限)时,总量是低估的 —— 必须说出来,
-  // 否则用户会以为「这里没东西可清」
+  // 有目录读不到时总量是低估的,必须说出来,否则用户以为「这里没东西可清」
   if (f.incomplete > 0) {
-    errorBox.hidden = false;
-    errorBox.textContent =
-      `有 ${f.incomplete} 个目录无法读取(通常是无权限),上面的总量偏低。` +
-      `需要更完整的结果请以管理员权限运行。`;
+    $("errorBox").hidden = false;
+    $("errorBox").textContent =
+      `有 ${f.incomplete} 个目录无法读取(通常是无权限),上面的总量偏低。需要更完整的结果请以管理员权限运行。`;
   }
 
-  tbody.replaceChildren(
+  $("scanPlaceholder").hidden = true;
+  $("resultTable").hidden = false;
+  $("selectAll").checked = false;
+  updateScanSelection();
+
+  $("resultBody").replaceChildren(
     ...f.entries.map((entry) => {
       scanned.set(entry.path, entry);
 
@@ -404,10 +424,10 @@ function renderFinished(f) {
       box.type = "checkbox";
       box.className = "row-check";
       box.addEventListener("change", () => {
-        if (box.checked) selected.add(entry.path);
-        else selected.delete(entry.path);
-        tr.classList.toggle("selected", box.checked);
-        updateSelection();
+        if (box.checked) selectedScan.add(entry.path);
+        else selectedScan.delete(entry.path);
+        tr.classList.toggle("is-selected", box.checked);
+        updateScanSelection();
       });
       check.append(box);
 
@@ -426,10 +446,119 @@ function renderFinished(f) {
   );
 }
 
-invoke("get_default_scan_path").then((home) => {
-  // 不再预填 ~/Library/Caches —— 推荐清理项面板已覆盖这类路径,
-  // 预填会让人以为只能扫这一个目录
-  pathInput.placeholder = `输入目录路径,或直接用上方推荐清理项(主目录:${home})`;
+// ── 记录视图 ──────────────────────────────────────────
+
+async function loadHistory() {
+  try {
+    const h = await invoke("get_history");
+    $("histFreed").textContent = formatBytes(h.freed_bytes);
+    $("histOk").textContent = h.success_count;
+    $("histFail").textContent = h.failure_count;
+    $("histLogPath").textContent = h.log_path;
+
+    if (h.entries.length === 0) {
+      $("histTable").hidden = true;
+      $("histEmpty").hidden = false;
+      return;
+    }
+
+    $("histEmpty").hidden = true;
+    $("histTable").hidden = false;
+    $("histBody").replaceChildren(
+      ...h.entries.map((e) => {
+        const tr = document.createElement("tr");
+
+        const time = document.createElement("td");
+        time.className = "time";
+        time.textContent = formatTime(e.ts);
+
+        const path = document.createElement("td");
+        path.className = "path";
+        path.textContent = e.path;
+        path.title = e.path;
+
+        const size = document.createElement("td");
+        size.className = "col-size";
+        size.textContent = e.ok ? formatBytes(e.size_bytes) : "—";
+
+        const res = document.createElement("td");
+        res.className = e.ok ? "ok" : "fail";
+        res.textContent = e.ok ? "已移入回收站" : (e.error ?? "失败");
+
+        tr.append(time, path, size, res);
+        return tr;
+      })
+    );
+  } catch (err) {
+    $("histEmpty").hidden = false;
+    $("histEmpty").textContent = `读取记录失败:${err}`;
+  }
+}
+
+// ── AI 视图 ───────────────────────────────────────────
+
+async function checkOllama() {
+  let up = false;
+  try {
+    up = await invoke("check_ollama");
+  } catch {
+    up = false;
+  }
+  $("modelDot").classList.toggle("on", up);
+  $("modelStatus").textContent = up ? "检测到 Ollama" : "未检测到 Ollama";
+  return up;
+}
+
+$("checkOllama").addEventListener("click", async () => {
+  const up = await checkOllama();
+  const box = document.querySelector("#view-ai .empty");
+  box.querySelector(".empty-title").textContent = up
+    ? "检测到 Ollama 在运行,但 AI 层还没接入"
+    : "AI 层还没接入";
 });
 
+// ── 设置视图 ──────────────────────────────────────────
+
+async function loadSettings() {
+  try {
+    settings = await invoke("get_settings");
+    $("setTtl").value = settings.cache_ttl_secs;
+    $("setTop").value = settings.scan_top;
+    $("setTheme").value = settings.theme;
+    applyTheme(settings.theme);
+  } catch (err) {
+    $("saveState").textContent = `读取设置失败:${err}`;
+  }
+}
+
+$("setTheme").addEventListener("change", (e) => applyTheme(e.target.value));
+
+$("saveSettings").addEventListener("click", async () => {
+  const state = $("saveState");
+  state.classList.remove("err");
+  try {
+    const saved = await invoke("update_settings", {
+      settings: {
+        cache_ttl_secs: Number($("setTtl").value) || 0,
+        scan_top: Number($("setTop").value) || 50,
+        theme: $("setTheme").value,
+      },
+    });
+    // 回显后端 clamp 之后的值,否则用户以为存了个没生效的数
+    settings = saved;
+    $("setTtl").value = saved.cache_ttl_secs;
+    $("setTop").value = saved.scan_top;
+    state.textContent = "已保存";
+    setTimeout(() => { state.textContent = ""; }, 2500);
+  } catch (err) {
+    state.classList.add("err");
+    state.textContent = String(err);
+  }
+});
+
+// ── 启动 ──────────────────────────────────────────────
+
+$("scanPath").placeholder = "输入目录路径,例如 ~ 或 ~/Downloads";
+loadSettings();
 loadRules();
+checkOllama();

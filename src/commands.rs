@@ -41,13 +41,17 @@ pub async fn start_scan(
         .ok();
     let registry = registry.inner().clone();
     let root = expand_tilde(&path);
-    let top = top.unwrap_or(50);
     let force = force.unwrap_or(false);
+
+    // TTL 与条目上限来自设置,不再硬编码
+    let settings = crate::settings::Settings::load(&settings_path(&app));
+    let top = top.unwrap_or(settings.scan_top);
+    let ttl = settings.cache_ttl_secs;
 
     // 缓存查命中与否都要读盘 + 逐条 stat,放主线程会卡界面
     tauri::async_runtime::spawn_blocking(move || {
         scanner::start(
-            app, registry, scan_id, root, top, force, cache_path,
+            app, registry, scan_id, root, top, force, ttl, cache_path,
         )
     })
     .await
@@ -120,4 +124,64 @@ pub async fn measure_rules(paths: Vec<String>) -> Result<Vec<crate::rules::Measu
     tauri::async_runtime::spawn_blocking(move || crate::rules::measure_rules(&paths))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// 设置文件位置(app config 目录)
+fn settings_path(app: &tauri::AppHandle) -> std::path::PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("settings.json")
+}
+
+/// 审计日志位置(app log 目录)
+fn history_path(app: &tauri::AppHandle) -> std::path::PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_log_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("trash-history.jsonl")
+}
+
+/// 读取设置
+#[tauri::command]
+pub fn get_settings(app: tauri::AppHandle) -> crate::settings::Settings {
+    crate::settings::Settings::load(&settings_path(&app))
+}
+
+/// 保存设置。返回保存后的值(经过 clamp),前端据此回显。
+#[tauri::command]
+pub fn update_settings(
+    app: tauri::AppHandle,
+    settings: crate::settings::Settings,
+) -> Result<crate::settings::Settings, String> {
+    let settings = settings.sanitize();
+    settings
+        .save(&settings_path(&app))
+        .map_err(|e| format!("保存设置失败: {e}"))?;
+    Ok(settings)
+}
+
+/// 读取清理记录
+#[tauri::command]
+pub fn get_history(app: tauri::AppHandle) -> crate::history::History {
+    crate::history::load(&history_path(&app))
+}
+
+/// 检测本机 Ollama 是否在监听默认端口。
+///
+/// 只做 TCP 连通性判断,不发 HTTP —— AI 层还没接入,与其在界面上显示一个
+/// 假装知道模型列表的状态,不如只报我们真正能确认的事:端口通不通。
+#[tauri::command]
+pub fn check_ollama() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let Ok(addrs) = "127.0.0.1:11434".to_socket_addrs() else {
+        return false;
+    };
+    addrs
+        .into_iter()
+        .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok())
 }

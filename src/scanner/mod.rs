@@ -124,6 +124,7 @@ pub fn start(
     root: PathBuf,
     top: usize,
     force: bool,
+    cache_ttl_secs: u64,
     cache_path: Option<PathBuf>,
 ) -> anyhow::Result<StartOutcome> {
     let meta = std::fs::metadata(&root)?;
@@ -135,7 +136,7 @@ pub fn start(
         if let Some(cp) = cache_path.as_ref() {
             let cache = crate::cache::Cache::load(cp);
             let now = crate::cache::now_secs();
-            if let Some(rec) = cache.lookup(&root, now, crate::cache::DEFAULT_TTL_SECS) {
+            if let Some(rec) = cache.lookup(&root, now, cache_ttl_secs) {
                 return Ok(StartOutcome::Cached(ScanFinished {
                     scan_id,
                     root: rec.root.clone(),

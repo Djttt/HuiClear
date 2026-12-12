@@ -3,9 +3,11 @@
 mod ai;
 mod cache;
 mod commands;
+mod history;
 mod rules;
 mod safety;
 mod scanner;
+mod settings;
 mod walk;
 
 fn main() {
@@ -19,6 +21,10 @@ fn main() {
             commands::delete_to_trash,
             commands::list_rules,
             commands::measure_rules,
+            commands::get_settings,
+            commands::update_settings,
+            commands::get_history,
+            commands::check_ollama,
         ])
         .run(tauri::generate_context!())
         .expect("error while running HuiClear");

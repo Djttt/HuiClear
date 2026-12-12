@@ -6,63 +6,173 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header>
-    <div class="title">HuiClear <span class="subtitle">AI 磁盘清理</span></div>
-    <div class="ai-status" id="aiStatus">本地模型:未连接</div>
-  </header>
+  <aside class="sidebar">
+    <div class="brand">HuiClear</div>
 
-  <main>
-    <section class="toolbar">
-      <input id="scanPath" type="text" placeholder="输入目录路径,例如 ~/Library/Caches" />
-      <button id="scanBtn">扫描</button>
-      <button id="cancelBtn" class="cancel-btn" hidden>取消</button>
-      <button id="rescanBtn" class="ghost-btn" title="忽略缓存,重新完整扫描">强制重扫</button>
-    </section>
+    <nav class="nav" id="nav">
+      <button class="nav-item is-active" data-view="clean">清理</button>
+      <button class="nav-item" data-view="scan">扫描</button>
+      <button class="nav-item" data-view="history">记录</button>
+      <button class="nav-item" data-view="ai">AI 助手</button>
+      <button class="nav-item" data-view="settings">设置</button>
+    </nav>
 
-    <section class="progress" id="progressBox" hidden>
-      <div class="progress-text" id="progressText">准备扫描…</div>
-      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
-      <div class="progress-stats" id="progressStats"></div>
-    </section>
+    <div class="sidebar-foot">
+      <span class="dot" id="modelDot"></span>
+      <span id="modelStatus">检测中…</span>
+    </div>
+  </aside>
 
-    <section class="summary" id="summary" hidden>
-      <div class="summary-head">
-        <div class="summary-total" id="totalSize">—</div>
-        <div class="cache-badge" id="cacheBadge" hidden></div>
+  <main class="content">
+
+    <!-- ── 清理 ───────────────────────────────────────── -->
+    <section class="view" id="view-clean">
+      <div class="hero">
+        <div class="hero-num num" id="reclaimNum">0 B</div>
+        <div class="hero-label">已选中,可移入回收站</div>
+        <div class="gauge" role="img" aria-label="已选占已知缓存的比例">
+          <div class="gauge-fill" id="gaugeFill"></div>
+        </div>
+        <div class="hero-meta num" id="reclaimMeta">正在测量本机缓存…</div>
       </div>
-      <div class="summary-root" id="scanRoot">—</div>
-    </section>
 
-    <section class="error" id="errorBox" hidden></section>
-
-    <section class="rules" id="rulesBox">
-      <div class="rules-head">
-        <div class="rules-title">推荐清理项</div>
-        <div class="rules-total" id="rulesTotal">—</div>
-        <button id="refreshRules" class="link-btn">重新扫描</button>
-        <button id="trashRulesBtn" class="trash-btn sm" disabled>移到回收站</button>
+      <div class="view-bar">
+        <button class="link" id="refreshRules">重新扫描</button>
+        <button class="danger-btn" id="trashRulesBtn" disabled>移到回收站</button>
       </div>
-      <div class="rules-list" id="rulesList"></div>
+
+      <div class="list">
+        <div id="rulesList"></div>
+        <div class="empty" id="rulesEmpty" hidden>没有命中任何已知缓存目录。</div>
+      </div>
     </section>
 
-    <section class="results">
-      <table id="resultTable" hidden>
-        <thead>
-          <tr>
-            <th class="col-check"><input type="checkbox" id="selectAll" title="全选 / 全不选"></th>
-            <th class="col-name">名称</th>
-            <th class="col-size">大小</th>
-          </tr>
-        </thead>
-        <tbody id="resultBody"></tbody>
-      </table>
-      <div class="placeholder" id="placeholder">输入目录路径后点击「扫描」开始</div>
+    <!-- ── 扫描 ───────────────────────────────────────── -->
+    <section class="view" id="view-scan" hidden>
+      <div class="toolbar">
+        <input id="scanPath" type="text" placeholder="输入目录路径,例如 ~ 或 ~/Downloads" />
+        <button id="scanBtn">扫描</button>
+        <button id="rescanBtn" class="ghost" title="忽略缓存,重新完整扫描">强制重扫</button>
+        <button id="cancelBtn" class="danger-ghost" hidden>取消</button>
+      </div>
+
+      <div class="progress" id="progressBox" hidden>
+        <div class="progress-head">
+          <span id="progressText">准备扫描…</span>
+          <span class="num" id="progressStats"></span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+
+      <div class="notice" id="errorBox" hidden></div>
+
+      <div class="summary" id="summary" hidden>
+        <div class="summary-line">
+          <span class="summary-total num" id="totalSize">—</span>
+          <span class="badge-cache" id="cacheBadge" hidden></span>
+        </div>
+        <div class="summary-root" id="scanRoot">—</div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="resultTable" hidden>
+          <thead>
+            <tr>
+              <th class="col-check"><input type="checkbox" id="selectAll" title="全选 / 全不选" /></th>
+              <th>名称</th>
+              <th class="col-size">大小</th>
+            </tr>
+          </thead>
+          <tbody id="resultBody"></tbody>
+        </table>
+        <div class="empty" id="scanPlaceholder">输入目录路径后点「扫描」。</div>
+      </div>
+
+      <div class="view-bar">
+        <span class="sel-info" id="selectionInfo">未选中任何条目</span>
+        <button id="trashBtn" class="danger-btn" disabled>移到回收站</button>
+      </div>
     </section>
 
-    <section class="actionbar" id="actionBar" hidden>
-      <div class="selection-info" id="selectionInfo">未选中任何条目</div>
-      <button id="trashBtn" class="trash-btn" disabled>移到回收站</button>
+    <!-- ── 记录 ───────────────────────────────────────── -->
+    <section class="view" id="view-history" hidden>
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-num num" id="histFreed">0 B</div>
+          <div class="stat-label">累计释放</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num num" id="histOk">0</div>
+          <div class="stat-label">成功次数</div>
+        </div>
+        <div class="stat">
+          <div class="stat-num num" id="histFail">0</div>
+          <div class="stat-label">失败次数</div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="histTable" hidden>
+          <thead>
+            <tr><th>时间</th><th>路径</th><th class="col-size">大小</th><th>结果</th></tr>
+          </thead>
+          <tbody id="histBody"></tbody>
+        </table>
+        <div class="empty" id="histEmpty" hidden>
+          还没有清理记录。在「清理」或「扫描」里移入回收站之后,这里会有账。
+        </div>
+      </div>
+
+      <div class="foot-note">
+        文件在系统回收站里,可从访达 / 资源管理器还原。审计日志:<span class="path" id="histLogPath"></span>
+      </div>
     </section>
+
+    <!-- ── AI 助手 ────────────────────────────────────── -->
+    <section class="view" id="view-ai" hidden>
+      <div class="empty tall">
+        <p class="empty-title">AI 层还没接入</p>
+        <p>接入后可以做:识别哪些大文件删了没影响、把扫描结果按用途归类、用一句话描述你想清理什么。</p>
+        <p class="empty-note">
+          需要本机安装 Ollama 并拉取一个模型。无论接不接入,<strong>删除动作永远走系统回收站并需要你确认</strong>。
+        </p>
+        <button class="ghost" id="checkOllama">重新检测 Ollama</button>
+      </div>
+    </section>
+
+    <!-- ── 设置 ───────────────────────────────────────── -->
+    <section class="view" id="view-settings" hidden>
+      <div class="form">
+        <label class="field">
+          <span class="field-label">扫描缓存有效期</span>
+          <span class="field-input"><input type="number" id="setTtl" min="0" max="86400" step="60" /><em>秒</em></span>
+          <span class="field-hint">重扫同一目录时,超过这个时间才真的重扫。0 表示不用缓存。</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">单次扫描展示条数</span>
+          <span class="field-input"><input type="number" id="setTop" min="10" max="500" step="10" /><em>条</em></span>
+          <span class="field-hint">只显示最大的若干条,其余合并进总量。</span>
+        </label>
+
+        <div class="field">
+          <span class="field-label">外观</span>
+          <div class="field-input">
+            <select id="setTheme">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button id="saveSettings">保存</button>
+          <span class="save-state" id="saveState"></span>
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <div class="modal-backdrop" id="confirmModal" hidden>
@@ -73,7 +183,7 @@
       <div class="modal-note">文件进入系统回收站,可从访达 / 回收站还原。</div>
       <div class="modal-actions">
         <button id="confirmCancel">取消</button>
-        <button id="confirmOk" class="danger">确认移动</button>
+        <button id="confirmOk" class="danger-btn">确认移动</button>
       </div>
     </div>
   </div>

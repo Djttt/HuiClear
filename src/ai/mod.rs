@@ -1,14 +1,12 @@
-//! AI 层:本地/端侧模型接入
-//! 计划:先支持 Ollama HTTP API(localhost:11434),后续可选内嵌 candle/llama.cpp
-//! 定位:语义去重、自然语言查询、清理建议 —— 只输出建议,不直接删除
-
-/// AI 建议(占位)
-pub struct AiSuggestion {
-    pub title: String,
-    pub reason: String,
-}
-
-/// 检查本地 Ollama 是否可用(占位,后续用 reqwest 实现)
-pub fn local_model_status() -> &'static str {
-    "not_connected"
-}
+//! AI 层:本地/端侧模型接入 —— **尚未实现**
+//!
+//! 现状:界面上的「AI 助手」页是空状态,只做一个真实的 Ollama 端口连通性检测
+//! (见 `commands::check_ollama`)。这里之前放的两个占位结构体没有任何调用方,
+//! 只是 dead-code 警告的来源,已经删掉。
+//!
+//! 接入计划:
+//! 1. HTTP 客户端连 `localhost:11434`,列出本机模型
+//! 2. 把扫描结果交给模型做语义分类:哪些大文件删了没影响、按用途归类
+//! 3. 自然语言描述想清理什么,翻译成规则
+//!
+//! 不变的约束:**AI 只输出建议,永远不直接删文件**。删除一律走系统回收站 + 用户确认。

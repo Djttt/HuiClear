@@ -19,9 +19,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// 缓存默认有效期(秒)。超过就重新扫描。
-pub const DEFAULT_TTL_SECS: u64 = 600;
-
 /// 最多保留多少个根目录的缓存记录,超出按最久未用淘汰
 const MAX_ROOTS: usize = 32;
 
@@ -194,7 +191,7 @@ mod tests {
         cache.save(&cache_path).unwrap();
 
         let loaded = Cache::load(&cache_path);
-        let hit = loaded.lookup(&dir, now_secs(), DEFAULT_TTL_SECS);
+        let hit = loaded.lookup(&dir, now_secs(), 600);
         assert!(hit.is_some(), "刚写入的记录应当命中");
         assert_eq!(hit.unwrap().files_scanned, 1);
 
@@ -255,18 +252,18 @@ mod tests {
             incomplete: 0,
             entries: vec![entry(&file)],
         });
-        assert!(cache.lookup(&dir, now, DEFAULT_TTL_SECS).is_some());
+        assert!(cache.lookup(&dir, now, 600).is_some());
 
         // 改内容 → 长度变了 → 必须失效
         std::fs::write(&file, vec![0u8; 999]).unwrap();
         assert!(
-            cache.lookup(&dir, now, DEFAULT_TTL_SECS).is_none(),
+            cache.lookup(&dir, now, 600).is_none(),
             "文件内容变化后缓存必须失效"
         );
 
         // 删掉 → 指纹取不到 → 必须失效
         std::fs::remove_file(&file).unwrap();
-        assert!(cache.lookup(&dir, now, DEFAULT_TTL_SECS).is_none());
+        assert!(cache.lookup(&dir, now, 600).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -288,11 +285,11 @@ mod tests {
             incomplete: 0,
             entries: vec![entry(&sub)],
         });
-        assert!(cache.lookup(&dir, now, DEFAULT_TTL_SECS).is_some());
+        assert!(cache.lookup(&dir, now, 600).is_some());
 
         std::fs::write(sub.join("b"), vec![0u8; 10]).unwrap();
         assert!(
-            cache.lookup(&dir, now, DEFAULT_TTL_SECS).is_none(),
+            cache.lookup(&dir, now, 600).is_none(),
             "子目录条目数变化后缓存必须失效"
         );
 
