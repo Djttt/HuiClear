@@ -279,3 +279,25 @@ tr.blocked td.name { color: #64748b; text-decoration: line-through; }
   from { background-position: 0 0; }
   to { background-position: 24px 0; }
 }
+
+.ghost-btn {
+  background: none;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #94a3b8;
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ghost-btn:hover { border-color: #6366f1; color: #c7d2fe; }
+
+.summary-head { display: flex; align-items: baseline; gap: 10px; }
+.cache-badge {
+  font-size: 11px;
+  color: #fbbf24;
+  background: #78350f55;
+  border: 1px solid #92400e;
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: help;
+}

@@ -16,6 +16,7 @@
       <input id="scanPath" type="text" placeholder="输入目录路径,例如 ~/Library/Caches" />
       <button id="scanBtn">扫描</button>
       <button id="cancelBtn" class="cancel-btn" hidden>取消</button>
+      <button id="rescanBtn" class="ghost-btn" title="忽略缓存,重新完整扫描">强制重扫</button>
     </section>
 
     <section class="progress" id="progressBox" hidden>
@@ -25,7 +26,10 @@
     </section>
 
     <section class="summary" id="summary" hidden>
-      <div class="summary-total" id="totalSize">—</div>
+      <div class="summary-head">
+        <div class="summary-total" id="totalSize">—</div>
+        <div class="cache-badge" id="cacheBadge" hidden></div>
+      </div>
       <div class="summary-root" id="scanRoot">—</div>
     </section>
 

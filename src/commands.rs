@@ -23,22 +23,36 @@ fn expand_tilde(path: &str) -> std::path::PathBuf {
 
 /// 启动一次扫描,立即返回 scan_id;进度与结果通过事件推送
 #[tauri::command]
-pub fn start_scan(
+pub async fn start_scan(
     app: tauri::AppHandle,
     registry: State<'_, ScanRegistry>,
     path: String,
     top: Option<usize>,
-) -> Result<String, String> {
+    force: Option<bool>,
+) -> Result<scanner::StartOutcome, String> {
+    use tauri::Manager;
+
     let scan_id = scanner::next_scan_id();
-    scanner::start(
-        app,
-        registry.inner().clone(),
-        scan_id.clone(),
-        expand_tilde(&path),
-        top.unwrap_or(50),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(scan_id)
+    // 缓存文件放在 app cache 目录。取不到就退化成不用缓存,而不是让扫描失败。
+    let cache_path = app
+        .path()
+        .app_cache_dir()
+        .map(|d| d.join("scan-cache.json"))
+        .ok();
+    let registry = registry.inner().clone();
+    let root = expand_tilde(&path);
+    let top = top.unwrap_or(50);
+    let force = force.unwrap_or(false);
+
+    // 缓存查命中与否都要读盘 + 逐条 stat,放主线程会卡界面
+    tauri::async_runtime::spawn_blocking(move || {
+        scanner::start(
+            app, registry, scan_id, root, top, force, cache_path,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /// 取消进行中的扫描

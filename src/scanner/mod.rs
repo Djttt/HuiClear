@@ -96,20 +96,69 @@ pub struct ScanFinished {
     pub cancelled: bool,
     /// 无权限 / 读不到的条目数。不为 0 时 total_bytes 是低估的
     pub incomplete: u64,
+    /// 结果来自缓存。前端必须显示出来 —— 缓存不保证反映深层变动
+    pub from_cache: bool,
+    /// 缓存年龄(秒);非缓存结果为 0
+    pub cached_age_secs: u64,
     pub entries: Vec<EntryInfo>,
 }
 
-/// 校验路径并注册任务,然后在后台线程启动扫描
+/// 启动扫描的结果。
+///
+/// 缓存命中时**不发事件**,而是把结果直接跟着返回值带回去。原因是一个竞态:
+/// 前端要等 invoke 返回才知道 scan_id,如果这里同步 emit,事件会先到,
+/// 前端按 scan_id 过滤时把它丢掉,界面就永远卡在「扫描中」。
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StartOutcome {
+    Cached(ScanFinished),
+    Started { scan_id: String },
+}
+
+/// 校验路径并注册任务,然后在后台线程启动扫描。
+/// `force` 为真时绕过缓存,`cache_path` 为 None 时完全不用缓存。
 pub fn start(
     app: AppHandle,
     registry: ScanRegistry,
     scan_id: String,
     root: PathBuf,
     top: usize,
-) -> anyhow::Result<()> {
+    force: bool,
+    cache_path: Option<PathBuf>,
+) -> anyhow::Result<StartOutcome> {
     let meta = std::fs::metadata(&root)?;
     if !meta.is_dir() {
         anyhow::bail!("不是目录: {}", root.display());
+    }
+
+    if !force {
+        if let Some(cp) = cache_path.as_ref() {
+            let cache = crate::cache::Cache::load(cp);
+            let now = crate::cache::now_secs();
+            if let Some(rec) = cache.lookup(&root, now, crate::cache::DEFAULT_TTL_SECS) {
+                return Ok(StartOutcome::Cached(ScanFinished {
+                    scan_id,
+                    root: rec.root.clone(),
+                    total_bytes: rec.total_bytes,
+                    files_scanned: rec.files_scanned,
+                    elapsed_ms: 0,
+                    cancelled: false,
+                    incomplete: rec.incomplete,
+                    from_cache: true,
+                    cached_age_secs: rec.age_secs(now),
+                    entries: rec
+                        .entries
+                        .iter()
+                        .map(|e| EntryInfo {
+                            name: e.name.clone(),
+                            path: e.path.clone(),
+                            size_bytes: e.size_bytes,
+                            is_dir: e.is_dir,
+                        })
+                        .collect(),
+                }));
+            }
+        }
     }
 
     let children: Vec<PathBuf> = std::fs::read_dir(&root)?
@@ -124,23 +173,25 @@ pub fn start(
         .unwrap()
         .insert(scan_id.clone(), cancelled.clone());
 
+    let worker_scan_id = scan_id.clone();
     std::thread::Builder::new()
         .name("scan-worker".into())
         .spawn(move || {
             run_scan(
                 app,
                 registry.clone(),
-                scan_id,
+                worker_scan_id,
                 root,
                 children,
                 total_children,
                 top,
                 cancelled,
+                cache_path,
             )
         })
         .map_err(|e| anyhow::anyhow!("无法启动扫描线程: {e}"))?;
 
-    Ok(())
+    Ok(StartOutcome::Started { scan_id })
 }
 
 fn run_scan(
@@ -152,6 +203,7 @@ fn run_scan(
     total_children: usize,
     top: usize,
     cancelled: Arc<AtomicBool>,
+    cache_path: Option<PathBuf>,
 ) {
     let started = Instant::now();
     let state = ScanState::new();
@@ -212,14 +264,49 @@ fn run_scan(
     entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
     entries.truncate(top);
 
+    let total_bytes = state.bytes_scanned.load(Ordering::Relaxed);
+    let files_scanned = state.files_scanned.load(Ordering::Relaxed);
+    let incomplete = state.incomplete.load(Ordering::Relaxed);
+    let was_cancelled = cancelled.load(Ordering::Relaxed);
+
+    // 写缓存。被取消的结果不写 —— 它是残缺的,下次会当成有效数据用。
+    // 注意只缓存截断后的 top N:校验也只覆盖这几条,更深的变动靠 TTL 兜底。
+    if let (Some(cp), false) = (&cache_path, was_cancelled) {
+        let now = crate::cache::now_secs();
+        let mut cache = crate::cache::Cache::load(cp);
+        cache.store(crate::cache::RootRecord {
+            root: root.display().to_string(),
+            scanned_at: now,
+            total_bytes,
+            files_scanned,
+            incomplete,
+            entries: entries
+                .iter()
+                .filter_map(|e| {
+                    let fp = crate::cache::fingerprint(std::path::Path::new(&e.path))?;
+                    Some(crate::cache::CachedEntry {
+                        name: e.name.clone(),
+                        path: e.path.clone(),
+                        size_bytes: e.size_bytes,
+                        is_dir: e.is_dir,
+                        fingerprint: fp,
+                    })
+                })
+                .collect(),
+        });
+        let _ = cache.save(cp);
+    }
+
     let finished = ScanFinished {
         scan_id: scan_id.clone(),
         root: root.display().to_string(),
-        total_bytes: state.bytes_scanned.load(Ordering::Relaxed),
-        files_scanned: state.files_scanned.load(Ordering::Relaxed),
+        total_bytes,
+        files_scanned,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        cancelled: cancelled.load(Ordering::Relaxed),
-        incomplete: state.incomplete.load(Ordering::Relaxed),
+        cancelled: was_cancelled,
+        incomplete,
+        from_cache: false,
+        cached_age_secs: 0,
         entries,
     };
     let _ = app.emit(EVENT_FINISHED, &finished);

@@ -27,6 +27,8 @@ const confirmOk = document.getElementById("confirmOk");
 const rulesTotal = document.getElementById("rulesTotal");
 const rulesList = document.getElementById("rulesList");
 const refreshRules = document.getElementById("refreshRules");
+const rescanBtn = document.getElementById("rescanBtn");
+const cacheBadge = document.getElementById("cacheBadge");
 const trashRulesBtn = document.getElementById("trashRulesBtn");
 
 let activeScanId = null;
@@ -50,6 +52,13 @@ function formatBytes(bytes) {
 
 function truncate(text, max) {
   return text.length > max ? "…" + text.slice(-max) : text;
+}
+
+function formatAge(secs) {
+  if (secs < 60) return `${secs} 秒`;
+  if (secs < 3600) return `${Math.floor(secs / 60)} 分钟`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)} 小时`;
+  return `${Math.floor(secs / 86400)} 天`;
 }
 
 function updateSelection() {
@@ -89,13 +98,20 @@ function resetUi() {
   activeScanId = null;
 }
 
-async function doScan() {
+async function doScan(force = false) {
   const path = pathInput.value.trim();
   if (!path) return;
 
   showScanUi();
   try {
-    activeScanId = await invoke("start_scan", { path, top: 50 });
+    const outcome = await invoke("start_scan", { path, top: 50, force });
+    if (outcome.kind === "cached") {
+      // 缓存结果跟着返回值走,不走事件 —— 避免事件比 scan_id 先到的竞态
+      resetUi();
+      renderFinished(outcome.finished);
+    } else {
+      activeScanId = outcome.scan_id;
+    }
   } catch (err) {
     resetUi();
     errorBox.hidden = false;
@@ -103,9 +119,11 @@ async function doScan() {
   }
 }
 
-scanBtn.addEventListener("click", doScan);
+scanBtn.addEventListener("click", () => doScan(false));
+// 缓存不保证反映深层变动,所以永远给一个绕过它的入口
+rescanBtn.addEventListener("click", () => doScan(true));
 pathInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") doScan();
+  if (e.key === "Enter") doScan(false);
 });
 cancelBtn.addEventListener("click", () => {
   if (activeScanId) invoke("cancel_scan", { scanId: activeScanId });
@@ -328,6 +346,12 @@ eventBus.listen("scan-finished", (e) => {
   if (f.scan_id !== activeScanId) return;
   resetUi();
   progressFill.classList.remove("active");
+  renderFinished(f);
+});
+
+/// 渲染一份扫描结果。事件路径和缓存路径共用,避免两份渲染逻辑走偏。
+function renderFinished(f) {
+  errorBox.hidden = true;
 
   if (f.cancelled) {
     placeholder.hidden = false;
@@ -337,8 +361,20 @@ eventBus.listen("scan-finished", (e) => {
 
   summary.hidden = false;
   totalSize.textContent = formatBytes(f.total_bytes);
-  scanRoot.textContent =
-    `${f.root} · ${f.files_scanned} 个文件 · 耗时 ${(f.elapsed_ms / 1000).toFixed(1)}s`;
+  scanRoot.textContent = f.from_cache
+    ? `${f.root} · ${f.files_scanned} 个文件`
+    : `${f.root} · ${f.files_scanned} 个文件 · 耗时 ${(f.elapsed_ms / 1000).toFixed(1)}s`;
+
+  // 缓存命中时必须说清楚数据有多旧 —— 目录 mtime 对深层变动不敏感,
+  // 缓存里的数字可能已经不准了
+  if (f.from_cache) {
+    cacheBadge.hidden = false;
+    cacheBadge.textContent = `缓存结果 · ${formatAge(f.cached_age_secs)}前`;
+    cacheBadge.title =
+      "目录的修改时间对深层变动不敏感,缓存可能已过期。数字有疑问就点「强制重扫」。";
+  } else {
+    cacheBadge.hidden = true;
+  }
 
   placeholder.hidden = true;
   table.hidden = false;
@@ -388,7 +424,7 @@ eventBus.listen("scan-finished", (e) => {
       return tr;
     })
   );
-});
+}
 
 invoke("get_default_scan_path").then((home) => {
   // 不再预填 ~/Library/Caches —— 推荐清理项面板已覆盖这类路径,
