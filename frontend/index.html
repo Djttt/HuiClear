@@ -13,6 +13,7 @@
       <button class="nav-item is-active" data-view="clean">清理</button>
       <button class="nav-item" data-view="scan">扫描</button>
       <button class="nav-item" data-view="history">记录</button>
+      <button class="nav-item" data-view="system">系统</button>
       <button class="nav-item" data-view="ai">AI 助手</button>
       <button class="nav-item" data-view="settings">设置</button>
     </nav>
@@ -141,6 +142,47 @@
 
       <div class="foot-note">
         文件在系统回收站里,可从访达 / 资源管理器还原。审计日志:<span class="path" id="histLogPath"></span>
+      </div>
+    </section>
+
+    <!-- ── 系统 ──────────────────────────────────────── -->
+    <section class="view" id="view-system" hidden>
+      <div class="sysgrid">
+        <div class="syscard">
+          <div class="syscard-title">主机</div>
+          <div class="kv"><span>名称</span><b id="sysHost">—</b></div>
+          <div class="kv"><span>系统</span><b id="sysOs">—</b></div>
+          <div class="kv"><span>内核</span><b id="sysKernel">—</b></div>
+          <div class="kv"><span>已运行</span><b class="num" id="sysUptime">—</b></div>
+        </div>
+
+        <div class="syscard">
+          <div class="syscard-title">处理器</div>
+          <div class="kv"><span>型号</span><b id="sysCpuModel">—</b></div>
+          <div class="kv"><span>核心</span><b class="num" id="sysCpuCores">—</b></div>
+          <div class="kv"><span>总占用</span><b class="num" id="sysCpuTotal">—</b></div>
+        </div>
+
+        <div class="syscard">
+          <div class="syscard-title">内存</div>
+          <div class="kv"><span>已用</span><b class="num" id="sysMem">—</b></div>
+          <div class="sys-bar"><i id="sysMemFill"></i></div>
+          <div class="kv"><span>交换</span><b class="num" id="sysSwap">—</b></div>
+          <div class="sys-bar"><i id="sysSwapFill"></i></div>
+        </div>
+      </div>
+
+      <div class="section-title">每个核心的占用</div>
+      <div class="coregrid" id="coreGrid"></div>
+
+      <div class="section-title">磁盘卷</div>
+      <div class="table-wrap">
+        <table id="volTable">
+          <thead>
+            <tr><th>挂载点</th><th>文件系统</th><th class="col-size">可用</th><th class="col-size">总量</th><th class="col-bar">占用</th></tr>
+          </thead>
+          <tbody id="volBody"></tbody>
+        </table>
       </div>
     </section>
 

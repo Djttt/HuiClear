@@ -46,15 +46,19 @@ function truncate(text, max) {
 
 // ── 视图切换 ──────────────────────────────────────────
 
-const VIEWS = ["clean", "scan", "history", "ai", "settings"];
+const VIEWS = ["clean", "scan", "history", "system", "ai", "settings"];
 
 function showView(name) {
   for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
   for (const btn of document.querySelectorAll(".nav-item")) {
     btn.classList.toggle("is-active", btn.dataset.view === name);
   }
-  // 记录页和设置页是按需加载的,切过去才读盘
+  // 记录页、系统页和设置页是按需加载的,切过去才读盘
   if (name === "history") loadHistory();
+  if (name === "system") {
+    renderSystem(lastSystemInfo);
+    loadSystemInfo();
+  }
   if (name === "settings") loadSettings();
 }
 
@@ -598,6 +602,10 @@ async function loadSystemInfo() {
     $("osLine").title = info.cpu.model
       ? `${info.cpu.model}\n${info.platform}`
       : info.platform;
+
+    // 系统页正开着就同步刷新
+    lastSystemInfo = info;
+    if (!$("view-system").hidden) renderSystem(info);
   } catch (err) {
     // 读取失败必须看得见。悄悄隐藏等于把故障藏起来 —— 之前
     // get_system_info 漏注册就是这么消失的,没有任何提示。
@@ -609,6 +617,109 @@ async function loadSystemInfo() {
   } finally {
     sysBusy = false;
   }
+}
+
+function formatUptime(secs) {
+  if (!secs) return "—";
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (d > 0) return `${d} 天 ${h} 小时`;
+  if (h > 0) return `${h} 小时 ${m} 分`;
+  return `${m} 分钟`;
+}
+
+// ── 系统视图 ──────────────────────────────────────────
+
+let lastSystemInfo = null;
+
+function renderSystem(info) {
+  if (!info) return;
+
+  $("sysHost").textContent = info.hostname || "未知";
+  $("sysOs").textContent =
+    `${info.platform}${info.os_version ? ` · ${info.os_version}` : ""}`;
+  $("sysKernel").textContent = info.kernel_version ?? "未知";
+  $("sysUptime").textContent = formatUptime(info.uptime_secs);
+
+  $("sysCpuModel").textContent = info.cpu.model || "未知";
+  $("sysCpuCores").textContent =
+    `${info.cpu.cores} 物理 / ${info.cpu.logical_cores} 逻辑`;
+  $("sysCpuTotal").textContent = `${info.cpu.usage_percent.toFixed(0)}%`;
+
+  $("sysMem").textContent =
+    `${formatBytes(info.memory.used_bytes)} / ${formatBytes(info.memory.total_bytes)}`;
+  setBar($("sysMemFill"), info.memory.total_bytes
+    ? info.memory.used_bytes / info.memory.total_bytes : 0, info.memory.is_high);
+
+  // 没配 swap 时不该显示一条 0% 的空条 —— 那是「没有这个概念」,不是「占用为零」
+  if (info.memory.swap_total_bytes > 0) {
+    $("sysSwap").textContent =
+      `${formatBytes(info.memory.swap_used_bytes)} / ${formatBytes(info.memory.swap_total_bytes)}`;
+    $("sysSwapFill").parentElement.hidden = false;
+    setBar($("sysSwapFill"), info.memory.swap_used_bytes / info.memory.swap_total_bytes,
+      info.memory.swap_used_bytes / info.memory.swap_total_bytes >= info.high_water);
+  } else {
+    $("sysSwap").textContent = "未启用";
+    $("sysSwapFill").parentElement.hidden = true;
+  }
+
+  $("coreGrid").replaceChildren(
+    ...info.cores.map((c) => {
+      const box = document.createElement("div");
+      box.className = "core";
+      const head = document.createElement("div");
+      head.className = "core-head";
+      const label = document.createElement("span");
+      label.textContent = `核心 ${c.index}`;
+      const val = document.createElement("span");
+      val.className = "num";
+      val.textContent = `${c.usage_percent.toFixed(0)}%`;
+      head.append(label, val);
+      const bar = document.createElement("div");
+      bar.className = "sys-bar";
+      const fill = document.createElement("i");
+      bar.append(fill);
+      setBar(fill, c.usage_percent / 100, c.usage_percent >= info.cpu_high_water * 100);
+      box.append(head, bar);
+      box.title = c.name;
+      return box;
+    })
+  );
+
+  $("volBody").replaceChildren(
+    ...info.volumes.map((v) => {
+      const tr = document.createElement("tr");
+
+      const mount = document.createElement("td");
+      mount.textContent = v.mount_point;
+
+      const fs = document.createElement("td");
+      fs.className = "path";
+      fs.textContent = v.file_system ?? "—";
+
+      const avail = document.createElement("td");
+      avail.className = "col-size";
+      avail.textContent = formatBytes(v.available_bytes);
+
+      const total = document.createElement("td");
+      total.className = "col-size";
+      total.textContent = formatBytes(v.total_bytes);
+
+      const barCell = document.createElement("td");
+      barCell.className = "col-bar";
+      const bar = document.createElement("div");
+      bar.className = "vol-bar";
+      const fill = document.createElement("i");
+      fill.style.width = `${Math.round(v.used_ratio * 100)}%`;
+      if (v.is_low) fill.classList.add("low");
+      bar.append(fill);
+      barCell.append(bar);
+
+      tr.append(mount, fs, avail, total, barCell);
+      return tr;
+    })
+  );
 }
 
 // ── 启动 ──────────────────────────────────────────────

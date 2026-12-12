@@ -44,6 +44,9 @@ impl DiskSpace {
 pub struct MemoryInfo {
     pub total_bytes: u64,
     pub used_bytes: u64,
+    /// 交换空间。系统没配 swap 时总量为 0
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
     pub is_high: bool,
 }
 
@@ -53,11 +56,33 @@ impl MemoryInfo {
     }
 }
 
+/// 单个逻辑核
+#[derive(Clone, Debug, Serialize)]
+pub struct CoreInfo {
+    pub index: usize,
+    pub name: String,
+    pub usage_percent: f64,
+}
+
+/// 一个磁盘卷
+#[derive(Clone, Debug, Serialize)]
+pub struct VolumeInfo {
+    pub mount_point: String,
+    pub file_system: Option<String>,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_ratio: f64,
+    pub is_low: bool,
+}
+
 /// CPU
 #[derive(Clone, Debug, Serialize)]
 pub struct CpuInfo {
     pub model: String,
+    /// 物理核数
     pub cores: usize,
+    /// 逻辑核数(含超线程)
+    pub logical_cores: usize,
     /// 全部核心的加权使用率,0–100
     pub usage_percent: f64,
     pub is_high: bool,
@@ -70,12 +95,21 @@ fn ratio(used: u64, total: u64) -> f64 {
     (used as f64 / total as f64).clamp(0.0, 1.0)
 }
 
-/// 侧边栏那一栏要的全部信息
+/// 系统视图要的全部信息。侧边栏那条只用其中几项。
 #[derive(Clone, Serialize)]
 pub struct SystemInfo {
     pub platform: String,
+    pub hostname: String,
+    pub os_version: Option<String>,
+    pub kernel_version: Option<String>,
+    pub uptime_secs: u64,
     pub cpu: CpuInfo,
+    pub cores: Vec<CoreInfo>,
     pub memory: MemoryInfo,
+    pub volumes: Vec<VolumeInfo>,
+    /// 阈值随数据一起下发,前端不再抄一份常量 —— 两处各写一遍迟早会漂移
+    pub high_water: f64,
+    pub cpu_high_water: f64,
     /// 读不到就是 None —— 前端隐藏容量条,而不是显示假的 0
     pub disk: Option<DiskSpace>,
 }
@@ -120,7 +154,7 @@ pub fn platform() -> String {
 /// 注意:CPU 使用率必须**采样两次**才有意义 —— 单次读数要么是 0 要么是上一次
 /// 开机以来的平均值。所以这里会阻塞 CPU_SAMPLE 时长,调用方应当放到工作线程上。
 pub fn collect() -> SystemInfo {
-    use sysinfo::System;
+    use sysinfo::{Disks, System};
 
     let mut sys = System::new();
     sys.refresh_memory();
@@ -137,21 +171,68 @@ pub fn collect() -> SystemInfo {
 
     let total_mem = sys.total_memory();
     let used_mem = sys.used_memory();
+    let total_swap = sys.total_swap();
+    let used_swap = sys.used_swap();
+
+    // 用 sysinfo 现成的 uptime(),而不是拿 boot_time() 减当前时间 ——
+    // 后者在 macOS 上实测减出来是 0。
+    let uptime = System::uptime();
+
+    // 卷列表:按可用空间从大到小,最常被清理的排前面
+    let mut volumes: Vec<VolumeInfo> = Disks::new_with_refreshed_list()
+        .list()
+        .iter()
+        .map(|d| {
+            let total = d.total_space();
+            let available = d.available_space();
+            // file_system() 返回的是 &OsStr(不是 Option),空串表示系统没报
+            let fs = d.file_system().to_string_lossy().into_owned();
+            VolumeInfo {
+                mount_point: d.mount_point().display().to_string(),
+                file_system: if fs.is_empty() { None } else { Some(fs) },
+                total_bytes: total,
+                available_bytes: available,
+                used_ratio: ratio(total.saturating_sub(available), total),
+                is_low: total > 0 && (available as f64 / total as f64) < 0.10,
+            }
+        })
+        .filter(|v| v.total_bytes > 0)
+        .collect();
+    volumes.sort_by(|a, b| b.available_bytes.cmp(&a.available_bytes));
 
     SystemInfo {
         platform: platform(),
+        hostname: System::host_name().unwrap_or_default(),
+        os_version: System::os_version(),
+        kernel_version: System::kernel_version(),
+        uptime_secs: uptime,
         cpu: CpuInfo {
             model: cpus.first().map(|c| c.brand().to_string()).unwrap_or_default(),
             cores: System::physical_core_count().unwrap_or(cpus.len()),
+            logical_cores: cpus.len(),
             usage_percent: (usage.clamp(0.0, 100.0) * 10.0).round() / 10.0,
             is_high: usage / 100.0 >= CPU_HIGH_WATER,
         },
+        cores: cpus
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CoreInfo {
+                index: i,
+                name: c.brand().to_string(),
+                usage_percent: ((c.cpu_usage() as f64).clamp(0.0, 100.0) * 10.0).round() / 10.0,
+            })
+            .collect(),
         memory: MemoryInfo {
             total_bytes: total_mem,
             used_bytes: used_mem,
+            swap_total_bytes: total_swap,
+            swap_used_bytes: used_swap,
             is_high: ratio(used_mem, total_mem) >= HIGH_WATER,
         },
+        volumes,
         disk: root_disk(),
+        high_water: HIGH_WATER,
+        cpu_high_water: CPU_HIGH_WATER,
     }
 }
 
@@ -173,7 +254,13 @@ mod tests {
         assert_eq!(d.used_ratio(), 0.0);
         assert!(!d.is_low());
 
-        let m = MemoryInfo { total_bytes: 0, used_bytes: 0, is_high: false };
+        let m = MemoryInfo {
+            total_bytes: 0,
+            used_bytes: 0,
+            swap_total_bytes: 0,
+            swap_used_bytes: 0,
+            is_high: false,
+        };
         assert_eq!(m.used_ratio(), 0.0);
     }
 

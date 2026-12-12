@@ -570,3 +570,78 @@ td.fail { color: var(--danger); font-size: 12px; }
   .hero-num { font-size: 30px; }
   .stats { gap: 20px; }
 }
+/* ── 系统视图 ─────────────────────────────────────────── */
+
+.sysgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  flex-shrink: 0;
+}
+.syscard {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+.syscard-title {
+  font-size: 11px;
+  color: var(--faint);
+  margin-bottom: 8px;
+}
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+.kv span { color: var(--muted); }
+.kv b { font-weight: 500; text-align: right; word-break: break-all; }
+.syscard .sys-bar { margin: 5px 0 8px; }
+
+.section-title {
+  font-size: 11px;
+  color: var(--faint);
+  flex-shrink: 0;
+  margin-bottom: -6px;
+}
+
+/* 每核占用:小方格,一核一格。核多的机器会自动换行 */
+.coregrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  flex-shrink: 0;
+  max-height: 190px;
+  overflow-y: auto;
+}
+.core {
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  padding: 6px 9px;
+}
+.core-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--faint);
+  margin-bottom: 4px;
+}
+.core-head .num { color: var(--muted); }
+
+th.col-bar, td.col-bar { width: 110px; }
+.vol-bar {
+  height: 4px;
+  background: var(--surface-2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.vol-bar i {
+  display: block;
+  height: 100%;
+  background: var(--muted);
+  border-radius: 2px;
+}
+.vol-bar i.low { background: var(--risk); }
