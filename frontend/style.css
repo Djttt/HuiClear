@@ -118,7 +118,7 @@ body {
   padding: 0 8px 14px;
 }
 
-.nav { display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.nav { display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; }
 
 .nav-item {
   text-align: left;
@@ -138,35 +138,49 @@ body {
   font-weight: 600;
 }
 
-/* 侧边栏的系统信息:磁盘容量条。
-   填充色跟随语义 —— 平时是中性色,快满了才转琥珀:
-   这时候清理不再是「省点空间」,而是「快出问题了」。 */
+/* 侧边栏的系统信息:磁盘 / 内存 / CPU 三条容量计。
+   填充色跟随语义 —— 平时中性色,吃紧时转琥珀:
+   这时候问题不再是「占着地方」,而是「要出事了」。 */
 .sysinfo {
   padding: 10px 8px;
   border-top: 1px solid var(--line-soft);
-  margin-bottom: 8px;
-}
-.sysinfo-label {
-  font-size: 11px;
-  color: var(--faint);
   margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
 }
-.sys-gauge {
+.sys-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--faint);
+  margin-bottom: 4px;
+}
+.sys-head .num { color: var(--muted); }
+.sys-bar {
   height: 4px;
   background: var(--surface-2);
   border-radius: 2px;
   overflow: hidden;
 }
-.sys-gauge-fill {
+.sys-bar i {
+  display: block;
   height: 100%;
   width: 0%;
   background: var(--muted);
   border-radius: 2px;
-  transition: width 0.3s ease;
+  transition: width 0.4s ease, background-color 0.3s ease;
 }
-.sys-gauge-fill.low { background: var(--risk); }
-.sys-line { font-size: 11px; color: var(--text); margin-top: 6px; }
-.sys-os { font-size: 10px; color: var(--faint); margin-top: 2px; }
+.sys-bar i.low { background: var(--risk); }
+.sys-os {
+  font-size: 10px;
+  color: var(--faint);
+  cursor: help;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .sidebar-foot {
   display: flex;
@@ -176,6 +190,8 @@ body {
   color: var(--faint);
   padding: 8px;
   border-top: 1px solid var(--line-soft);
+  /* 贴着侧边栏底部,和上面的系统信息之间留白 */
+  margin-top: auto;
 }
 .dot {
   width: 6px; height: 6px;

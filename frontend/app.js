@@ -558,30 +558,56 @@ $("saveSettings").addEventListener("click", async () => {
 
 // ── 系统信息 ──────────────────────────────────────────
 
+const SYS_REFRESH_MS = 5000;
+let sysTimer = null;
+let sysBusy = false;
+
+function setBar(fillEl, ratio, high) {
+  fillEl.style.width = `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%`;
+  fillEl.classList.toggle("low", high);
+}
+
 async function loadSystemInfo() {
+  // 上一轮还没回来就跳过,避免轮询堆叠
+  if (sysBusy) return;
+  sysBusy = true;
   try {
     const info = await invoke("get_system_info");
-    $("osLine").textContent = info.platform;
 
-    if (!info.disk) {
-      // 系统确实没报容量:整栏隐藏,不留一个假的 0
-      $("sysInfo").hidden = true;
-      return;
-    }
     $("sysInfo").hidden = false;
 
-    const pct = Math.round(info.disk.used_ratio * 100);
-    const fill = $("diskFill");
-    fill.style.width = `${pct}%`;
-    fill.classList.toggle("low", info.disk.is_low);
-    $("diskLine").textContent =
-      `可用 ${formatBytes(info.disk.available_bytes)} / ${formatBytes(info.disk.total_bytes)}`;
+    if (info.disk) {
+      setBar($("diskFill"), info.disk.used_ratio, info.disk.is_low);
+      $("diskVal").textContent =
+        `可用 ${formatBytes(info.disk.available_bytes)}`;
+    } else {
+      setBar($("diskFill"), 0, false);
+      $("diskVal").textContent = "读不到";
+    }
+
+    setBar($("memFill"), info.memory.total_bytes
+      ? info.memory.used_bytes / info.memory.total_bytes : 0, info.memory.is_high);
+    $("memVal").textContent =
+      `${formatBytes(info.memory.used_bytes)} / ${formatBytes(info.memory.total_bytes)}`;
+
+    setBar($("cpuFill"), info.cpu.usage_percent / 100, info.cpu.is_high);
+    $("cpuVal").textContent = `${info.cpu.usage_percent.toFixed(0)}% · ${info.cpu.cores} 核`;
+
+    // CPU 型号放 title:侧边栏只有 168px,塞不下
+    $("osLine").textContent = info.platform;
+    $("osLine").title = info.cpu.model
+      ? `${info.cpu.model}\n${info.platform}`
+      : info.platform;
   } catch (err) {
     // 读取失败必须看得见。悄悄隐藏等于把故障藏起来 —— 之前
     // get_system_info 漏注册就是这么消失的,没有任何提示。
     $("sysInfo").hidden = false;
-    $("diskLine").textContent = "系统信息读取失败";
+    $("diskVal").textContent = "读取失败";
+    $("memVal").textContent = "";
+    $("cpuVal").textContent = "";
     $("osLine").textContent = String(err).slice(0, 60);
+  } finally {
+    sysBusy = false;
   }
 }
 
@@ -592,3 +618,9 @@ loadSettings();
 loadRules();
 loadSystemInfo();
 checkOllama();
+
+// 磁盘/内存/CPU 是随时间变的,得刷新。窗口不可见时停掉 ——
+// 一个清理工具没必要在后台一直采样。
+sysTimer = setInterval(() => {
+  if (!document.hidden) loadSystemInfo();
+}, SYS_REFRESH_MS);

@@ -18,10 +18,19 @@
     </nav>
 
     <div class="sysinfo" id="sysInfo" hidden>
-      <div class="sysinfo-label">磁盘</div>
-      <div class="sys-gauge"><div class="sys-gauge-fill" id="diskFill"></div></div>
-      <div class="sys-line num" id="diskLine">—</div>
-      <div class="sys-os" id="osLine">—</div>
+      <div class="sys-metric">
+        <div class="sys-head"><span>磁盘</span><span class="num" id="diskVal">—</span></div>
+        <div class="sys-bar"><i id="diskFill"></i></div>
+      </div>
+      <div class="sys-metric">
+        <div class="sys-head"><span>内存</span><span class="num" id="memVal">—</span></div>
+        <div class="sys-bar"><i id="memFill"></i></div>
+      </div>
+      <div class="sys-metric">
+        <div class="sys-head"><span>CPU</span><span class="num" id="cpuVal">—</span></div>
+        <div class="sys-bar"><i id="cpuFill"></i></div>
+      </div>
+      <div class="sys-os" id="osLine" title="">—</div>
     </div>
 
     <div class="sidebar-foot">

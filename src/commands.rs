@@ -169,10 +169,15 @@ pub fn get_history(app: tauri::AppHandle) -> crate::history::History {
     crate::history::load(&history_path(&app))
 }
 
-/// 侧边栏的系统基本信息:根卷容量 + 平台标识
+/// 侧边栏的系统信息:磁盘 / 内存 / CPU / 平台标识
+///
+/// 必须异步:CPU 使用率要采样两次,中间有 250ms 的阻塞等待,
+/// 放主线程上每 5 秒轮询一次会周期性顿一下。
 #[tauri::command]
-pub fn get_system_info() -> crate::system::SystemInfo {
-    crate::system::collect()
+pub async fn get_system_info() -> Result<crate::system::SystemInfo, String> {
+    tauri::async_runtime::spawn_blocking(crate::system::collect)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// 检测本机 Ollama 是否在监听默认端口。
