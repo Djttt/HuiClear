@@ -13,7 +13,7 @@ const NAV = [
   { id: "settings", label: "设置", Icon: IconSettings },
 ];
 
-export default function Sidebar({ view, onNavigate, sys, sysError, ollama }) {
+export default function Sidebar({ view, onNavigate, sys, sysError, ai }) {
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -98,9 +98,9 @@ export default function Sidebar({ view, onNavigate, sys, sysError, ollama }) {
       </div>
 
       <div className="sidebar-foot">
-        <span className={`dot${ollama ? " on" : ""}`} />
-        <span>
-          {ollama === null ? "检测中…" : ollama ? "检测到 Ollama" : "未检测到 Ollama"}
+        <span className={`dot${ai && ai.ok ? " on" : ""}`} />
+        <span className="sidebar-foot-text" title={ai ? ai.base_url : undefined}>
+          {ai === null ? "检测中…" : ai.detail}
         </span>
       </div>
     </aside>

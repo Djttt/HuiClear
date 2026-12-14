@@ -180,21 +180,70 @@ pub async fn get_system_info() -> Result<crate::system::SystemInfo, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 检测本机 Ollama 是否在监听默认端口。
+/// AI 对话:前端送完整对话历史,返回一条回复。
 ///
-/// 只做 TCP 连通性判断,不发 HTTP —— AI 层还没接入,与其在界面上显示一个
-/// 假装知道模型列表的状态,不如只报我们真正能确认的事:端口通不通。
+/// 服务商与 base URL 从设置读(Ollama / OpenAI / Anthropic)。
+/// 请求在异步运行时里发,不阻塞主线程。
 #[tauri::command]
-pub fn check_ollama() -> bool {
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
+pub async fn ai_chat(
+    app: tauri::AppHandle,
+    messages: Vec<crate::ai::AiMessage>,
+) -> Result<String, String> {
+    let settings = crate::settings::Settings::load(&settings_path(&app));
+    crate::ai::chat(&settings.ai, messages).await
+}
 
-    let Ok(addrs) = "127.0.0.1:11434".to_socket_addrs() else {
-        return false;
-    };
-    addrs
-        .into_iter()
-        .any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok())
+/// 检测当前配置的 AI 服务状态。
+///
+/// 与旧 check_ollama 同一个原则:只报真正能确认的事 —— TCP 可达、
+/// 模型/key 填没填。远程服务不发真实请求(会花钱、占配额),
+/// 第一次真实对话才是真正的检测。
+///
+/// TCP 检测带 400ms 超时,放主线程会顿一下,所以跑在 spawn_blocking 上。
+#[tauri::command]
+pub async fn check_ai(app: tauri::AppHandle) -> crate::ai::AiStatus {
+    let ai = crate::settings::Settings::load(&settings_path(&app)).ai;
+    // ai::check 内部所有失败路径都已兜住,这个任务不会 panic
+    tauri::async_runtime::spawn_blocking(move || crate::ai::check(&ai))
+        .await
+        .expect("AI 检测任务 panic")
+}
+
+/// agent 模式对话:注入系统快照,循环调用本地工具,直到模型给出结论。
+///
+/// 工具里的 request_cleanup 会暂停循环、弹窗等用户确认 —— 确认后才走
+/// 安全层删除。删除永远不绕过用户。
+#[tauri::command]
+pub async fn agent_chat(
+    app: tauri::AppHandle,
+    messages: Vec<crate::ai::AiMessage>,
+    cleanup: State<'_, crate::ai::agent::CleanupRegistry>,
+) -> Result<String, String> {
+    let settings = crate::settings::Settings::load(&settings_path(&app));
+    let cleanup = cleanup.inner().clone();
+    crate::ai::agent::run_agent(&app, &settings.ai, messages, &cleanup).await
+}
+
+/// 前端对 agent 清理提案的确认结果 —— 通知等待中的 agent 循环。
+///
+/// 提案过期(超时/界面关闭)时静默忽略:那边早已按「未确认」处理了。
+#[tauri::command]
+pub fn agent_cleanup_decision(
+    app: tauri::AppHandle,
+    proposal_id: String,
+    approved: bool,
+) {
+    use tauri::Manager;
+    // 从 State 里把 Arc 克隆出来 —— 不带着借用跨语句
+    let registry = app
+        .state::<crate::ai::agent::CleanupRegistry>()
+        .inner()
+        .clone();
+    // 先绑定再判断 —— if-let  scrutinee 里的锁守卫会活到块尾,和 registry 的析构打架
+    let pending = registry.lock().unwrap().remove(&proposal_id);
+    if let Some(tx) = pending {
+        let _ = tx.send(approved);
+    }
 }
 
 #[cfg(test)]

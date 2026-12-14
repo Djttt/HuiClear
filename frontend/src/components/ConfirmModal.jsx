@@ -1,7 +1,7 @@
 import { formatBytes } from "../lib/format.js";
 
 // 删除前的最后一步:逐项复核结果展示在这里,被保护项标红并给出原因。
-export default function ConfirmModal({ preview, deleting, onConfirm, onCancel }) {
+export default function ConfirmModal({ preview, deleting, onConfirm, onCancel, note }) {
   const canDelete = preview.deletable_bytes > 0;
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认移入回收站">
@@ -21,6 +21,7 @@ export default function ConfirmModal({ preview, deleting, onConfirm, onCancel })
           ))}
         </div>
         <div className="modal-note">文件进入系统回收站,可从访达 / 回收站还原。</div>
+        {note && <div className="modal-note">{note}</div>}
         <div className="modal-actions">
           <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={deleting}>
             取消

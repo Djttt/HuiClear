@@ -14,6 +14,7 @@ mod walk;
 fn main() {
     tauri::Builder::default()
         .manage(scanner::ScanRegistry::default())
+        .manage(ai::agent::CleanupRegistry::default())
         .invoke_handler(tauri::generate_handler![
             commands::start_scan,
             commands::cancel_scan,
@@ -25,7 +26,10 @@ fn main() {
             commands::get_settings,
             commands::update_settings,
             commands::get_history,
-            commands::check_ollama,
+            commands::ai_chat,
+            commands::check_ai,
+            commands::agent_chat,
+            commands::agent_cleanup_decision,
             commands::get_system_info,
         ])
         .run(tauri::generate_context!())

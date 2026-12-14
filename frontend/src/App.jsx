@@ -7,7 +7,7 @@ import HistoryView from "./views/HistoryView.jsx";
 import SystemView from "./views/SystemView.jsx";
 import AiView from "./views/AiView.jsx";
 import SettingsView from "./views/SettingsView.jsx";
-import { invoke } from "./lib/tauri.js";
+import { invoke, listen } from "./lib/tauri.js";
 
 const SYS_REFRESH_MS = 5000;
 
@@ -16,10 +16,13 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [sysInfo, setSysInfo] = useState(null);
   const [sysError, setSysError] = useState(null);
-  const [ollama, setOllama] = useState(null); // null = 检测中
+  const [aiStatus, setAiStatus] = useState(null); // null = 检测中
   const [notice, setNotice] = useState(null); // 扫描视图的提示条,全局唯一的错误展示位
   const [trashModal, setTrashModal] = useState(null); // { preview, paths, afterDelete }
   const [deleting, setDeleting] = useState(false);
+  // agent 提议的清理:弹窗等用户拍板 —— 删除由后端在确认后执行
+  const [agentCleanup, setAgentCleanup] = useState(null); // { proposal_id, paths, reason, preview }
+  const [agentDeciding, setAgentDeciding] = useState(false);
 
   const sysBusy = useRef(false);
 
@@ -28,18 +31,15 @@ export default function App() {
     else document.documentElement.dataset.theme = theme;
   }, []);
 
-  const checkOllama = useCallback(async () => {
-    let up = false;
+  const checkAi = useCallback(async () => {
     try {
-      up = await invoke("check_ollama");
-    } catch {
-      up = false;
+      setAiStatus(await invoke("check_ai"));
+    } catch (err) {
+      setAiStatus({ provider: "ollama", base_url: "", model: "", ok: false, detail: `检测失败:${err}` });
     }
-    setOllama(up);
-    return up;
   }, []);
 
-  // 启动加载:设置、Ollama 连通性。规则由 CleanView 挂载时自己加载。
+  // 启动加载设置。规则由 CleanView 挂载时自己加载。
   useEffect(() => {
     invoke("get_settings")
       .then((s) => {
@@ -47,8 +47,28 @@ export default function App() {
         applyTheme(s.theme);
       })
       .catch(() => {});
-    checkOllama();
-  }, [applyTheme, checkOllama]);
+  }, [applyTheme]);
+
+  // 设置就绪/保存后重新检测 AI 服务 —— 服务商、地址、模型、key 都可能变了
+  useEffect(() => {
+    if (settings) checkAi();
+  }, [settings, checkAi]);
+
+  // agent 的清理提案:监听后端事件,在 App 层弹窗 —— 切到别的视图也看得见
+  useEffect(() => {
+    let alive = true;
+    let unlisten;
+    listen("agent-cleanup-request", (e) => {
+      if (alive) setAgentCleanup(e.payload);
+    }).then((fn) => {
+      if (!alive) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   const loadSystemInfo = useCallback(async () => {
     // 上一轮还没回来就跳过,避免轮询堆叠
@@ -117,6 +137,23 @@ export default function App() {
     }
   }, [trashModal, deleting, notify]);
 
+  // 把用户对 agent 清理提案的决定送回后端 —— 后端据此决定删还是不删
+  const decideAgentCleanup = useCallback(async (approved) => {
+    if (!agentCleanup || agentDeciding) return;
+    setAgentDeciding(true);
+    try {
+      // Tauri 的参数键是 camelCase:Rust 的 proposal_id 对应前端的 proposalId
+      await invoke("agent_cleanup_decision", {
+        proposalId: agentCleanup.proposal_id,
+        approved,
+      });
+    } finally {
+      // 失败也关窗 —— 卡住弹窗比等后端超时更糟;决定送不到时后端按「未确认」兜底
+      setAgentCleanup(null);
+      setAgentDeciding(false);
+    }
+  }, [agentCleanup, agentDeciding]);
+
   return (
     <div className="app">
       <Sidebar
@@ -124,7 +161,7 @@ export default function App() {
         onNavigate={setView}
         sys={sysInfo}
         sysError={sysError}
-        ollama={ollama}
+        ai={aiStatus}
       />
 
       {/* 六个视图全部挂载、用 CSS 切换 —— 切走再切回,扫描结果和勾选都还在 */}
@@ -141,8 +178,8 @@ export default function App() {
         <div className={`view${view === "system" ? " is-active" : ""}`}>
           <SystemView info={sysInfo} />
         </div>
-        <div className={`view${view === "ai" ? " is-active" : ""}`}>
-          <AiView ollama={ollama} onRecheck={checkOllama} />
+        <div className={`view ai-view${view === "ai" ? " is-active" : ""}`}>
+          <AiView ai={aiStatus} onRecheck={checkAi} />
         </div>
         <div className={`view${view === "settings" ? " is-active" : ""}`}>
           <SettingsView
@@ -159,6 +196,15 @@ export default function App() {
           deleting={deleting}
           onConfirm={confirmTrash}
           onCancel={() => setTrashModal(null)}
+        />
+      )}
+      {agentCleanup && (
+        <ConfirmModal
+          preview={agentCleanup.preview}
+          deleting={agentDeciding}
+          note={agentCleanup.reason ? `AI 助手想清理这些:${agentCleanup.reason}` : undefined}
+          onConfirm={() => decideAgentCleanup(true)}
+          onCancel={() => decideAgentCleanup(false)}
         />
       )}
     </div>

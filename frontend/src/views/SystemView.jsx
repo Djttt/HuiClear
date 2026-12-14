@@ -1,6 +1,60 @@
 import CapacityBar from "../components/CapacityBar.jsx";
 import { formatBytes, formatUptime } from "../lib/format.js";
 
+// 单核占用圆饼:环形填充量 = 占用率,百分比放圆心。
+// 配色跟 CapacityBar 一个语义 —— 平时中性、吃紧转琥珀,阈值由后端下发。
+function CorePie({ percent, high }) {
+  const size = 54;
+  const stroke = 6;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = Math.max(0, Math.min(100, percent || 0));
+  const filled = (clamped / 100) * circumference;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      className="core-pie"
+      role="img"
+      aria-label={`占用 ${clamped.toFixed(0)}%`}
+    >
+      <circle
+        cx={size / 2}
+        cy={size / 2}
+        r={radius}
+        fill="none"
+        stroke="var(--surface-2)"
+        strokeWidth={stroke}
+      />
+      {/* 0% 时不画值环 —— round 线帽会让 0 长度虚线画出一个小点 */}
+      {clamped > 0 && (
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={high ? "var(--risk)" : "var(--fill)"}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={`${filled} ${circumference - filled}`}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          className="core-pie-value"
+        />
+      )}
+      <text
+        x={size / 2}
+        y={size / 2}
+        textAnchor="middle"
+        dominantBaseline="central"
+        className="core-pie-num"
+      >
+        {clamped.toFixed(0)}%
+      </text>
+    </svg>
+  );
+}
+
 // 数据来自 App 级的 5 秒轮询(get_system_info),这里只负责渲染。
 export default function SystemView({ info }) {
   if (!info) {
@@ -65,11 +119,11 @@ export default function SystemView({ info }) {
       <div className="coregrid">
         {info.cores.map((c) => (
           <div className="core" key={c.index} title={c.name}>
-            <div className="core-head">
-              <span>核心 {c.index}</span>
-              <span className="num">{c.usage_percent.toFixed(0)}%</span>
-            </div>
-            <CapacityBar ratio={c.usage_percent / 100} high={c.usage_percent >= info.cpu_high_water * 100} />
+            <CorePie
+              percent={c.usage_percent}
+              high={c.usage_percent >= info.cpu_high_water * 100}
+            />
+            <span className="core-name">核心 {c.index}</span>
           </div>
         ))}
       </div>
