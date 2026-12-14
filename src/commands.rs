@@ -206,18 +206,38 @@ mod tests {
     /// 这个测试就是为了把这类静默失败变成红灯。
     #[test]
     fn every_frontend_command_is_registered() {
-        let js = include_str!("../frontend/app.js");
         let handler = include_str!("main.rs");
 
+        // 前端拆成 React 后住在 frontend/src 下 —— 扫整个目录树,
+        // 以后新增文件也自动被覆盖,不用在这里维护文件清单。
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("frontend/src");
         let mut called: Vec<String> = Vec::new();
-        let mut rest = js;
-        while let Some(i) = rest.find("invoke(\"") {
-            let after = &rest[i + 8..];
-            match after.find('"') {
-                Some(end) => called.push(after[..end].to_string()),
-                None => break,
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let entries = std::fs::read_dir(&dir)
+                .unwrap_or_else(|e| panic!("读取前端目录 {}: {e}", dir.display()));
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext != "js" && ext != "jsx" {
+                    continue;
+                }
+                let js = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("读取 {}: {e}", path.display()));
+                let mut rest = js.as_str();
+                while let Some(i) = rest.find("invoke(\"") {
+                    let after = &rest[i + 8..];
+                    match after.find('"') {
+                        Some(end) => called.push(after[..end].to_string()),
+                        None => break,
+                    }
+                    rest = &rest[i + 8..];
+                }
             }
-            rest = &rest[i + 8..];
         }
 
         assert!(!called.is_empty(), "没找到任何 invoke 调用,测试本身失效了");

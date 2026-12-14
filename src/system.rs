@@ -17,8 +17,12 @@ pub const CPU_HIGH_WATER: f64 = 0.85;
 /// CPU 使用率的采样窗口。太短会被单次抖动带偏,太长则响应迟钝。
 const CPU_SAMPLE: Duration = Duration::from_millis(250);
 
-/// 一个卷的容量
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// 一个卷的容量。
+///
+/// 手写字段序列化:除了三个原始字段,还要带出 used_ratio / is_low。
+/// 它们原是普通方法,derive(Serialize) 不会输出 —— 前端拿到 undefined,
+/// 侧边栏磁盘条一直显示 0%。阈值常量留在 Rust 侧,前端不抄一份。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiskSpace {
     pub total_bytes: u64,
     /// 已用 = 总量 - 可用
@@ -36,6 +40,27 @@ impl DiskSpace {
     /// 可用不足 10% —— 这时候清理不再是「省点空间」,而是「快出问题了」
     pub fn is_low(&self) -> bool {
         self.total_bytes > 0 && (self.available_bytes as f64 / self.total_bytes as f64) < 0.10
+    }
+}
+
+impl Serialize for DiskSpace {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Serialized {
+            total_bytes: u64,
+            used_bytes: u64,
+            available_bytes: u64,
+            used_ratio: f64,
+            is_low: bool,
+        }
+        Serialized {
+            total_bytes: self.total_bytes,
+            used_bytes: self.used_bytes,
+            available_bytes: self.available_bytes,
+            used_ratio: self.used_ratio(),
+            is_low: self.is_low(),
+        }
+        .serialize(serializer)
     }
 }
 
@@ -262,6 +287,16 @@ mod tests {
             is_high: false,
         };
         assert_eq!(m.used_ratio(), 0.0);
+    }
+
+    /// 回归:used_ratio / is_low 必须出现在序列化输出里。
+    /// 它们曾是普通方法,derive 不序列化,前端磁盘条拿到 undefined 一直显示 0%。
+    #[test]
+    fn disk_serialization_includes_computed_fields() {
+        let d = DiskSpace { total_bytes: 100, used_bytes: 95, available_bytes: 5 };
+        let value = serde_json::to_value(&d).expect("DiskSpace 应该可序列化");
+        assert_eq!(value["used_ratio"].as_f64(), Some(0.95));
+        assert_eq!(value["is_low"].as_bool(), Some(true));
     }
 
     #[test]

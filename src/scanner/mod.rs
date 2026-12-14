@@ -365,6 +365,34 @@ fn entry_size(path: &Path, cancelled: &AtomicBool, state: &ScanState) -> walk::T
 mod tests {
     use super::*;
 
+    /// 契约:缓存命中时结果跟着返回值走。钉住序列化形态,
+    /// 前端按这个形状读 —— 内部标签会把内层字段摊平到顶层。
+    #[test]
+    fn start_outcome_cached_shape_is_flat() {
+        let finished = ScanFinished {
+            scan_id: "s1".to_string(),
+            root: "/tmp".to_string(),
+            total_bytes: 10,
+            files_scanned: 1,
+            elapsed_ms: 5,
+            cancelled: false,
+            incomplete: 0,
+            from_cache: true,
+            cached_age_secs: 30,
+            entries: vec![],
+        };
+        let value = serde_json::to_value(StartOutcome::Cached(finished)).expect("序列化");
+        assert_eq!(value["kind"].as_str(), Some("cached"));
+        // 字段摊平在顶层,不在 finished 键下
+        assert_eq!(value["total_bytes"].as_u64(), Some(10));
+        assert!(value.get("finished").is_none());
+
+        let started = serde_json::to_value(StartOutcome::Started { scan_id: "s2".to_string() })
+            .expect("序列化");
+        assert_eq!(started["kind"].as_str(), Some("started"));
+        assert_eq!(started["scan_id"].as_str(), Some("s2"));
+    }
+
     /// `name` 必须每个测试唯一:同一测试二进制里所有测试共享同一个进程 id。
     fn fixture(name: &str) -> PathBuf {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
