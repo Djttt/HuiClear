@@ -6,7 +6,7 @@ const PROVIDER_LABEL = { ollama: "Ollama", openai: "OpenAI", anthropic: "Anthrop
 
 const MODE_HINT = {
   ask: "纯问答:只根据对话给清理建议,不查看系统。",
-  agent: "可查看磁盘与文件状态;清理前会弹窗请你确认,确认后才删除。",
+  agent: "可查看磁盘与文件状态、生成带风险评估的清理计划;清理前会弹窗请你确认,确认后才删除。",
 };
 
 export default function AiView({ ai, onRecheck }) {

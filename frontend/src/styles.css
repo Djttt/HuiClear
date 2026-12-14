@@ -665,6 +665,28 @@ td.fail { color: var(--danger); }
 .modal-row .p { flex: 1; min-width: 0; word-break: break-all; color: var(--muted); }
 .modal-row .s { flex-shrink: 0; }
 .modal-row.blocked .p { color: var(--danger); }
+/* agent 提案的可选模式 —— 点击行勾选,只清理选中的项 */
+.modal-row.selectable { cursor: pointer; }
+.modal-row.selectable:hover { background: var(--surface-2); }
+.modal-row.selectable.chosen .p { color: var(--text); }
+.modal-row input[type="checkbox"] {
+  flex-shrink: 0;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+/* agent 提案的风险标签 —— 风险引擎判定,用户拍板前看一眼 */
+.risk-chip {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.risk-chip.low { background: var(--reclaim-soft); color: var(--reclaim); }
+.risk-chip.medium { background: var(--risk-soft); color: var(--risk); }
+.risk-chip.high { background: var(--danger-soft); color: var(--danger); }
 .modal-note { font-size: 12px; color: var(--faint); margin-bottom: 16px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
 

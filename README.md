@@ -18,6 +18,7 @@ Rust 后端 (src/)
  ├── system.rs  系统信息(根卷容量、平台标识)
  ├── history.rs 清理记录(读审计日志)
  ├── ai/        AI 层(ask 对话 + agent 工具循环:Ollama / OpenAI / Anthropic,base URL 可配置)
+ ├── harness/   Disk Intelligence Harness(风险引擎 / 规划引擎 / 记忆 / 快照 / 上下文引擎 / 工具路由)
  └── safety/    安全层(回收站删除、白名单、预览确认、审计日志)
 ```
 
@@ -64,7 +65,7 @@ Rust 后端 (src/)
 | 清理 | 推荐清理项。顶部一条容量表 —— 全应用唯一的视觉重点 |
 | 扫描 | 目录扫描,结果表可勾选 |
 | 记录 | 清理历史(读 `trash-history.jsonl`),累计释放 / 成功 / 失败 |
-| AI 助手 | ask / agent 两种问答。agent 可查磁盘与文件、提议清理(弹窗确认后才删)。服务商、base URL、模型、key 在设置里配 |
+| AI 助手 | ask / agent 两种问答。agent 由 Disk Intelligence Harness 驱动:磁盘感知、重复/开发环境识别、清理计划与风险评估、记忆与快照;弹窗确认后才删。服务商、base URL、模型、key 在设置里配 |
 | 设置 | 缓存有效期、扫描条数、外观、AI 服务配置 |
 
 配色是语义系统,不是装饰:玉色 = 能回收的空间,琥珀 = 需要你确认,赭红 = 删除动作。
@@ -145,4 +146,5 @@ cargo run        # 开发运行(debug,前端从 frontend/ 目录实时加载)
 - [x] 界面重构:侧边栏五视图 + 深浅双主题 + 设置/记录
 - [x] AI 层 —— 对话接入(Ollama / OpenAI / Anthropic,base URL 可配置)
 - [x] AI agent 模式 —— 本地工具循环(系统信息 / 清理规则 / 目录 / 读文件)+ 清理前弹窗确认
+- [x] Disk Intelligence Harness —— 风险引擎(确定性判定)、规划引擎(收益预测)、记忆引擎(保护路径/偏好)、磁盘快照与增长分析、L0 上下文注入;确认弹窗显示每项风险标签
 - [ ] AI 驱动的扫描分析(语义分类、自然语言 → 清理规则)

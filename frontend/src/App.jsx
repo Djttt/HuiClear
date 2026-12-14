@@ -137,8 +137,9 @@ export default function App() {
     }
   }, [trashModal, deleting, notify]);
 
-  // 把用户对 agent 清理提案的决定送回后端 —— 后端据此决定删还是不删
-  const decideAgentCleanup = useCallback(async (approved) => {
+  // 把用户对 agent 清理提案的决定送回后端 —— 后端据此决定删哪些。
+  // paths 是弹窗里勾选的项;不传按全量处理(后端只认提案路径的子集)。
+  const decideAgentCleanup = useCallback(async (approved, paths) => {
     if (!agentCleanup || agentDeciding) return;
     setAgentDeciding(true);
     try {
@@ -146,6 +147,7 @@ export default function App() {
       await invoke("agent_cleanup_decision", {
         proposalId: agentCleanup.proposal_id,
         approved,
+        paths: paths ?? null,
       });
     } finally {
       // 失败也关窗 —— 卡住弹窗比等后端超时更糟;决定送不到时后端按「未确认」兜底
@@ -201,9 +203,11 @@ export default function App() {
       {agentCleanup && (
         <ConfirmModal
           preview={agentCleanup.preview}
+          assessments={agentCleanup.assessments}
+          selectable
           deleting={agentDeciding}
           note={agentCleanup.reason ? `AI 助手想清理这些:${agentCleanup.reason}` : undefined}
-          onConfirm={() => decideAgentCleanup(true)}
+          onConfirm={(paths) => decideAgentCleanup(true, paths)}
           onCancel={() => decideAgentCleanup(false)}
         />
       )}

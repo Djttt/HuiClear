@@ -3,6 +3,7 @@
 mod ai;
 mod cache;
 mod commands;
+mod harness;
 mod history;
 mod rules;
 mod safety;

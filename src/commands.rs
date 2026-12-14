@@ -226,12 +226,16 @@ pub async fn agent_chat(
 
 /// 前端对 agent 清理提案的确认结果 —— 通知等待中的 agent 循环。
 ///
+/// `paths` 是用户勾选的项(部分批准);不传或 approved=false 都按拒绝处理。
+/// 后端只认提案路径的子集并逐项复核,不信任前端结果。
+///
 /// 提案过期(超时/界面关闭)时静默忽略:那边早已按「未确认」处理了。
 #[tauri::command]
 pub fn agent_cleanup_decision(
     app: tauri::AppHandle,
     proposal_id: String,
     approved: bool,
+    paths: Option<Vec<String>>,
 ) {
     use tauri::Manager;
     // 从 State 里把 Arc 克隆出来 —— 不带着借用跨语句
@@ -242,7 +246,12 @@ pub fn agent_cleanup_decision(
     // 先绑定再判断 —— if-let  scrutinee 里的锁守卫会活到块尾,和 registry 的析构打架
     let pending = registry.lock().unwrap().remove(&proposal_id);
     if let Some(tx) = pending {
-        let _ = tx.send(approved);
+        let decision = if approved {
+            crate::ai::agent::Approval::Approved { paths: paths.unwrap_or_default() }
+        } else {
+            crate::ai::agent::Approval::Rejected
+        };
+        let _ = tx.send(decision);
     }
 }
 

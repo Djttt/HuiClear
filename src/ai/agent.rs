@@ -1,14 +1,18 @@
-//! agent 模式:带本地清理工具的对话循环。
+//! agent 模式:由 Disk Intelligence Harness 驱动的对话循环。
 //!
-//! ask 模式只聊天;agent 模式把本机的系统信息、清理规则、目录内容包装成
-//! 工具给模型调用,模型按需查看系统后给出清理建议。
+//! ask 模式只聊天;agent 模式把 harness 的磁盘工具交给模型:
+//! 感知(disk_* / file_* / read_text_file)、规划(cleanup_*)、记忆(memory_*)、
+//! 快照(snapshot_*)。
+//!
+//! 分工明确:**模型提案,风险引擎判定,安全层执行**。
+//! 风险等级、可回收估算、执行前提全部由 harness 确定性计算,不依赖模型自觉。
 //!
 //! 安全边界与全应用一致:**删除永远经过用户确认**。模型调用
 //! `request_cleanup` 时,循环暂停、应用弹窗,用户点确认后才走安全层
 //! (白名单 + 回收站 + 审计日志)真正移动文件;拒绝或超时则什么都不删。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,9 +20,18 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use super::{join_url, post_json, AiMessage, AiSettings, Provider, SYSTEM_PROMPT};
+use crate::harness::{self, ToolCtx};
+
+/// 用户对清理提案的决定:拒绝,或批准并只清理选中的项。
+/// 部分批准是常态 —— 确认弹窗里用户逐项勾选,而不是全要或全不要。
+#[derive(Debug)]
+pub enum Approval {
+    Rejected,
+    Approved { paths: Vec<String> },
+}
 
 /// 待确认的清理提案:前端决定结果,oneshot 通知等待中的 agent 循环。
-pub type CleanupRegistry = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+pub type CleanupRegistry = Arc<Mutex<HashMap<String, oneshot::Sender<Approval>>>>;
 
 static PROPOSAL_COUNTER: AtomicU64 = AtomicU64::new(0);
 static CALL_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -36,73 +49,12 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// Anthropic 的 max_tokens 必填。agent 的分析回答比 ask 长,给得宽一点。
 const ANTHROPIC_MAX_TOKENS: u32 = 4096;
 
-/// 读文本文件的字节上限。
-const MAX_READ_BYTES: usize = 64 * 1024;
-
-/// 工具结果进上下文前的字符上限。
+/// 工具结果进上下文前的字符上限 —— 防止一次扫描结果灌满上下文。
 const MAX_RESULT_CHARS: usize = 8000;
-
-/// 工具定义(JSON Schema)。Anthropic 只是把 parameters 改名成 input_schema。
-fn tool_defs() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "get_system_info",
-            "description": "获取本机系统状态:磁盘各卷的容量与可用空间、内存占用、CPU 占用。回答磁盘空间类问题前必须调用它,不要凭空猜测。",
-            "parameters": {"type": "object", "properties": {}, "required": []}
-        }),
-        json!({
-            "name": "list_cleanup_rules",
-            "description": "列出内置清理规则(常见缓存/日志/开发产物目录)及其是否存在。",
-            "parameters": {"type": "object", "properties": {}, "required": []}
-        }),
-        json!({
-            "name": "measure_cleanup_rules",
-            "description": "测量清理规则目录的大小与文件数。不传 paths 时测量所有存在的规则。",
-            "parameters": {
-                "type": "object",
-                "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
-                "required": []
-            }
-        }),
-        json!({
-            "name": "list_directory",
-            "description": "列出一个目录的直接子项(名称、大小、是否目录),按大小降序。目录大小是递归统计的。路径支持 ~ 开头。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "目录路径"},
-                    "max_entries": {"type": "integer", "description": "最多返回的条目数,默认 50"}
-                },
-                "required": ["path"]
-            }
-        }),
-        json!({
-            "name": "read_text_file",
-            "description": "读取一个文本文件的内容(最多 64KB,仅文本文件,二进制会报错)。路径支持 ~ 开头。用于查看日志、配置等。",
-            "parameters": {
-                "type": "object",
-                "properties": {"path": {"type": "string"}},
-                "required": ["path"]
-            }
-        }),
-        json!({
-            "name": "request_cleanup",
-            "description": "提议清理:把若干路径移入系统回收站。调用后应用会弹窗让用户确认,用户确认后才真正删除。调用前必须先用 list_directory / measure_cleanup_rules 等工具核实内容。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "paths": {"type": "array", "items": {"type": "string"}, "description": "要移入回收站的路径"},
-                    "reason": {"type": "string", "description": "清理原因,会展示给用户"}
-                },
-                "required": ["paths", "reason"]
-            }
-        }),
-    ]
-}
 
 /// 各家服务商的工具定义格式不同:Anthropic 用 input_schema,其余包一层 function。
 fn tool_defs_for(provider: Provider) -> Value {
-    let defs = tool_defs();
+    let defs = harness::tool_defs();
     match provider {
         Provider::Anthropic => json!(defs
             .iter()
@@ -116,25 +68,9 @@ fn tool_defs_for(provider: Provider) -> Value {
             .iter()
             .map(|d| json!({
                 "type": "function",
-                "function": {
-                    "name": d["name"],
-                    "description": d["description"],
-                    "parameters": d["parameters"],
-                }
+                "function": { "name": d["name"], "description": d["description"], "parameters": d["parameters"] },
             }))
             .collect::<Vec<_>>()),
-    }
-}
-
-fn tool_label(name: &str) -> &'static str {
-    match name {
-        "get_system_info" => "正在查看系统信息",
-        "list_cleanup_rules" => "正在读取清理规则",
-        "measure_cleanup_rules" => "正在测量规则目录大小",
-        "list_directory" => "正在查看目录",
-        "read_text_file" => "正在读取文件",
-        "request_cleanup" => "等待你在弹窗里确认清理",
-        _ => "正在调用工具",
     }
 }
 
@@ -286,43 +222,6 @@ fn request_body(
     }
 }
 
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[0])
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
-/// 系统快照:agent 模式每轮都带上 —— 即使模型不支持工具调用,
-/// 也至少能回答「磁盘还有多大」这类问题,而不是瞎猜。
-fn system_snapshot(info: &crate::system::SystemInfo) -> String {
-    let mut s = String::from("当前系统状态快照:\n");
-    for v in &info.volumes {
-        s.push_str(&format!(
-            "- 卷 {}:可用 {} / 共 {}(已用 {:.0}%)\n",
-            v.mount_point,
-            human_bytes(v.available_bytes),
-            human_bytes(v.total_bytes),
-            v.used_ratio * 100.0
-        ));
-    }
-    s.push_str(&format!(
-        "- 内存:已用 {} / 共 {}\n",
-        human_bytes(info.memory.used_bytes),
-        human_bytes(info.memory.total_bytes)
-    ));
-    s.push_str(&format!("- CPU 总占用:{:.0}%\n", info.cpu.usage_percent));
-    s
-}
-
 fn error_json(msg: String) -> String {
     json!({ "error": msg }).to_string()
 }
@@ -338,95 +237,42 @@ fn str_array(value: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn list_directory_impl(path: &str, max_entries: usize) -> Value {
-    let root = crate::rules::expand(path);
-    let meta = match std::fs::metadata(&root) {
-        Ok(m) => m,
-        Err(e) => return json!({ "error": format!("读取 {path} 失败: {e}") }),
-    };
-    if !meta.is_dir() {
-        return json!({ "error": format!("{path} 不是目录") });
+/// 工具结果截断 —— 一次扫描可能返回几万条,上下文装不下也不需要。
+fn truncate_result(result: &str) -> String {
+    if result.chars().count() <= MAX_RESULT_CHARS {
+        return result.to_string();
     }
-    let read = match std::fs::read_dir(&root) {
-        Ok(r) => r,
-        Err(e) => return json!({ "error": format!("读取 {path} 失败: {e}") }),
-    };
-
-    let mut items = Vec::new();
-    let mut total = 0usize;
-    for entry in read.flatten() {
-        total += 1;
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let is_dir = meta.is_dir();
-        let size = if is_dir {
-            // 目录大小递归统计 —— 清理决策要的是「这块占多少」
-            crate::walk::size_of_tree(&path, &AtomicBool::new(false), None).bytes
-        } else {
-            meta.len()
-        };
-        items.push(json!({
-            "name": entry.file_name().to_string_lossy(),
-            "path": path.to_string_lossy(),
-            "is_dir": is_dir,
-            "size_bytes": size,
-        }));
-    }
-
-    items.sort_by_key(|it| std::cmp::Reverse(it["size_bytes"].as_u64().unwrap_or(0)));
-    let truncated = items.len() > max_entries;
-    items.truncate(max_entries);
-
-    json!({
-        "path": path,
-        "total_entries": total,
-        "truncated": truncated,
-        "entries": items,
-    })
+    let head: String = result.chars().take(MAX_RESULT_CHARS).collect();
+    format!("{head}\n…(结果过长,已截断)")
 }
 
-fn read_text_file_impl(path: &str) -> Value {
-    let root = crate::rules::expand(path);
-    let meta = match std::fs::metadata(&root) {
-        Ok(m) => m,
-        Err(e) => return json!({ "error": format!("读取 {path} 失败: {e}") }),
-    };
-    if !meta.is_file() {
-        return json!({ "error": format!("{path} 不是普通文件") });
+/// harness 工具的执行环境:记忆、快照、审计日志的位置(app data / log 目录)。
+fn tool_ctx(app: &tauri::AppHandle) -> ToolCtx {
+    use tauri::Manager;
+    let data = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let log = app
+        .path()
+        .app_log_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    ToolCtx {
+        memory_path: data.join("harness").join("memory.json"),
+        snapshot_dir: data.join("harness").join("snapshots"),
+        history_path: log.join("trash-history.jsonl"),
     }
-
-    let cap = (meta.len() as usize).min(MAX_READ_BYTES);
-    let mut buf = vec![0u8; cap];
-    use std::io::Read;
-    if let Err(e) = std::fs::File::open(&root).and_then(|mut f| f.read_exact(&mut buf)) {
-        return json!({ "error": format!("读取 {path} 失败: {e}") });
-    }
-
-    let text = match String::from_utf8(buf) {
-        Ok(t) => t,
-        Err(_) => return json!({ "error": format!("{path} 是二进制文件,无法按文本读取") }),
-    };
-    // 带 NUL 的基本也是二进制,文本模型读它没有意义
-    if text.contains('\0') {
-        return json!({ "error": format!("{path} 是二进制文件,无法按文本读取") });
-    }
-
-    let truncated = text.chars().count() > MAX_RESULT_CHARS;
-    let content: String = text.chars().take(MAX_RESULT_CHARS).collect();
-    json!({
-        "path": path,
-        "size_bytes": meta.len(),
-        "truncated": truncated,
-        "content": content,
-    })
 }
 
 /// 提议清理:暂停循环,弹窗等用户确认,确认后才走安全层删除。
+///
+/// 工作流是 Plan → Preview → Approve → Trash → Verify 的中间三环:
+/// 模型已经用 cleanup_* 工具做好了计划与复核,这里把计划交给用户拍板,
+/// 拍板后由安全层执行(白名单 + 回收站 + 审计日志),逐项报告结果。
 async fn request_cleanup(
     app: &tauri::AppHandle,
     cleanup: &CleanupRegistry,
+    ctx: &ToolCtx,
     call: &ToolCall,
 ) -> String {
     let paths = str_array(&call.arguments, "paths");
@@ -435,14 +281,30 @@ async fn request_cleanup(
         return error_json("paths 为空".to_string());
     }
 
-    // 预览闭包要拿走 paths 的所有权,先复制一份 —— 后面发事件和删除还要用
+    let memory = harness::memory::Memory::load(&ctx.memory_path);
+
+    // 去重 + 嵌套归并 —— 子目录被上级覆盖时不重复弹窗、不重复计数
+    let (paths, excluded) = harness::planner::dedup_and_unnest(&paths);
+    if paths.is_empty() {
+        return error_json("整理后没有剩余路径".to_string());
+    }
+
+    // 预览 + 风险评估:弹窗里每项都带类别与风险,用户看得懂再拍板
     let preview_paths = paths.clone();
+    let assess_paths = paths.clone();
     let preview =
         match tauri::async_runtime::spawn_blocking(move || crate::safety::preview(&preview_paths)).await
         {
             Ok(p) => p,
             Err(e) => return error_json(format!("预览失败: {e}")),
         };
+    let assessments = harness::risk::assess_all(&assess_paths, Some(&memory));
+
+    // 执行前复核:存在性与保护状态 —— 全部被保护/不存在时不必弹窗打扰用户
+    let (valid, issues) = harness::planner::validate_plan(&paths, Some(&memory));
+    if valid.is_empty() {
+        return error_json(format!("没有可清理的路径:{}", issues.join("; ")));
+    }
 
     let proposal_id = next_proposal_id();
     let (tx, rx) = oneshot::channel();
@@ -457,6 +319,8 @@ async fn request_cleanup(
                 "paths": paths,
                 "reason": reason,
                 "preview": preview,
+                "assessments": assessments,
+                "excluded": excluded,
             }),
         )
         .is_err()
@@ -465,26 +329,47 @@ async fn request_cleanup(
         return error_json("无法向界面发送确认请求".to_string());
     }
 
-    let approved = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+    let decision = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
         Ok(Ok(v)) => v,
         // 发送端被丢弃(界面关闭)或超时 —— 都按未确认处理
-        _ => false,
+        _ => Approval::Rejected,
     };
     cleanup.lock().unwrap().remove(&proposal_id);
 
-    if !approved {
+    let selected = match decision {
+        Approval::Rejected => {
+            return json!({
+                "approved": false,
+                "note": "用户没有批准这次清理,未删除任何文件。",
+            })
+            .to_string();
+        }
+        Approval::Approved { paths } => paths,
+    };
+
+    // 不信任前端勾选的结果:只认本次提案提出过的路径的子集,再逐项复核
+    let allowed: std::collections::HashSet<String> = valid.iter().cloned().collect();
+    let selected: Vec<String> = selected.into_iter().filter(|p| allowed.contains(p)).collect();
+    let (to_clean, issues) = harness::planner::validate_plan(&selected, Some(&memory));
+    if to_clean.is_empty() {
+        let detail = if issues.is_empty() {
+            String::new()
+        } else {
+            format!("({})", issues.join("; "))
+        };
         return json!({
             "approved": false,
-            "note": "用户没有批准这次清理,未删除任何文件。",
+            "note": format!("没有选中可清理的项目,未删除任何文件{detail}"),
         })
         .to_string();
     }
 
-    // 用户已确认 —— 与安全层同路径:白名单 + 回收站 + 审计日志
+    // 用户已确认 —— 与安全层同路径:白名单 + 回收站 + 审计日志。
+    // trash_paths 内部会逐项重新校验保护状态,不信任这里的结果。
     let app = app.clone();
-    let paths = paths.clone();
+    let cleaned_count = to_clean.len();
     let report = match tauri::async_runtime::spawn_blocking(move || {
-        crate::safety::trash_paths(&app, &paths)
+        crate::safety::trash_paths(&app, &to_clean)
     })
     .await
     {
@@ -492,67 +377,32 @@ async fn request_cleanup(
         Err(e) => return error_json(format!("删除失败: {e}")),
     };
 
-    json!({ "approved": true, "report": report }).to_string()
+    json!({
+        "approved": true,
+        "report": report,
+        "note": format!(
+            "{} 项已移入系统回收站,可从访达/回收站还原。建议调用 cleanup_verify 验证。",
+            cleaned_count
+        ),
+    })
+    .to_string()
 }
 
-async fn execute_tool(app: &tauri::AppHandle, cleanup: &CleanupRegistry, call: &ToolCall) -> String {
-    match call.name.as_str() {
-        "get_system_info" => {
-            match tauri::async_runtime::spawn_blocking(crate::system::collect).await {
-                Ok(info) => serde_json::to_string(&info).unwrap_or_else(|e| error_json(e.to_string())),
-                Err(e) => error_json(e.to_string()),
-            }
-        }
-        "list_cleanup_rules" => {
-            let rules = crate::rules::list_rules();
-            serde_json::to_string(&rules).unwrap_or_else(|e| error_json(e.to_string()))
-        }
-        "measure_cleanup_rules" => {
-            let mut paths = str_array(&call.arguments, "paths");
-            if paths.is_empty() {
-                paths = crate::rules::list_rules()
-                    .into_iter()
-                    .filter(|r| r.exists)
-                    .map(|r| r.rule.path)
-                    .collect();
-            }
-            if paths.is_empty() {
-                return error_json("没有可测量的路径".to_string());
-            }
-            match tauri::async_runtime::spawn_blocking(move || crate::rules::measure_rules(&paths)).await
-            {
-                Ok(m) => serde_json::to_string(&m).unwrap_or_else(|e| error_json(e.to_string())),
-                Err(e) => error_json(e.to_string()),
-            }
-        }
-        "list_directory" => {
-            let path = call.arguments["path"].as_str().unwrap_or("").trim().to_string();
-            if path.is_empty() {
-                return error_json("缺少 path".to_string());
-            }
-            let max_entries = call.arguments["max_entries"].as_u64().unwrap_or(50).clamp(1, 500) as usize;
-            match tauri::async_runtime::spawn_blocking(move || list_directory_impl(&path, max_entries)).await
-            {
-                Ok(v) => v.to_string(),
-                Err(e) => error_json(e.to_string()),
-            }
-        }
-        "read_text_file" => {
-            let path = call.arguments["path"].as_str().unwrap_or("").trim().to_string();
-            if path.is_empty() {
-                return error_json("缺少 path".to_string());
-            }
-            match tauri::async_runtime::spawn_blocking(move || read_text_file_impl(&path)).await {
-                Ok(v) => v.to_string(),
-                Err(e) => error_json(e.to_string()),
-            }
-        }
-        "request_cleanup" => request_cleanup(app, cleanup, call).await,
-        other => error_json(format!("未知工具: {other}")),
+/// 执行一个工具调用。request_cleanup 走确认流程,其余交给 harness 分发。
+async fn execute_tool(
+    app: &tauri::AppHandle,
+    cleanup: &CleanupRegistry,
+    ctx: &ToolCtx,
+    call: &ToolCall,
+) -> String {
+    if call.name == "request_cleanup" {
+        return request_cleanup(app, cleanup, ctx, call).await;
     }
+    let result = harness::dispatch(ctx, &call.name, &call.arguments).await;
+    result.to_string()
 }
 
-/// agent 一轮对话:注入系统快照,循环调用工具,直到模型给出文本结论。
+/// agent 一轮对话:注入 L0 上下文,循环调用工具,直到模型给出文本结论。
 pub async fn run_agent(
     app: &tauri::AppHandle,
     ai: &AiSettings,
@@ -578,19 +428,38 @@ pub async fn run_agent(
     };
     let tools = tool_defs_for(ai.provider);
 
-    let snapshot = tauri::async_runtime::spawn_blocking(crate::system::collect)
+    let ctx = tool_ctx(app);
+    let history_path = ctx.history_path.clone();
+    let memory_path = ctx.memory_path.clone();
+    let (info, chat_history, memory) =
+        match tauri::async_runtime::spawn_blocking(move || {
+            let info = crate::system::collect();
+            let chat_history = crate::history::load(&history_path);
+            let memory = harness::memory::Memory::load(&memory_path);
+            (info, chat_history, memory)
+        })
         .await
-        .map(|info| system_snapshot(&info))
-        .unwrap_or_else(|_| "（系统快照读取失败）".to_string());
+        {
+            Ok(t) => t,
+            Err(e) => return Err(format!("读取系统上下文失败: {e}")),
+        };
+
+    // L0 + L1 上下文:每次会话都注入,模型不必先问就能知道磁盘状态与用户约束
+    let context_text = harness::context::build(&info, &chat_history, &memory);
 
     let system_text = format!(
         "{SYSTEM_PROMPT}\n\n\
-你现在处于 agent 模式:可以调用工具查看本机系统状态与文件,再给出清理建议。\n\
-工具使用原则:\n\
-- 回答磁盘/系统空间问题前,先调用 get_system_info,不要猜。\n\
-- 提议清理前,先用 list_directory / measure_cleanup_rules 等核实内容。\n\
-- 需要清理时调用 request_cleanup —— 应用会弹窗让用户确认,确认后才真正删除。\n\n\
-{snapshot}"
+你现在处于 agent 模式,由 Disk Intelligence Harness 提供磁盘工具。\n\
+工作纪律:\n\
+1. 先用 disk_overview 了解磁盘整体状态,不要猜。\n\
+2. 用 disk_* / file_* 工具定位空间大头、重复文件与开发环境缓存。\n\
+3. 用 cleanup_find_candidates / cleanup_assess / cleanup_build_plan 生成计划 —— \
+风险与可回收估算由规则引擎确定性判定,你只负责提案与解释。\n\
+4. 提议清理前必须先 cleanup_preview 复核;被保护的路径永远不要列入提案。\n\
+5. 调用 request_cleanup 提议 —— 应用会弹窗让用户确认,确认后才走回收站。\n\
+6. 清理后用 cleanup_verify 验证结果。\n\
+用户说「别动某个目录」或表达长期偏好时,用 memory_* 工具记下来。\n\n\
+{context_text}"
     );
 
     let mut messages = initial_messages(&history);
@@ -618,9 +487,10 @@ pub async fn run_agent(
         for call in &step.calls {
             let _ = app.emit(
                 "agent-progress",
-                json!({ "text": format!("第 {round} 步 · {}", tool_label(&call.name)) }),
+                json!({ "text": format!("第 {round} 步 · {}", harness::progress_label(&call.name)) }),
             );
-            let result = execute_tool(app, cleanup, call).await;
+            let result = execute_tool(app, cleanup, &ctx, call).await;
+            let result = truncate_result(&result);
             messages.push(tool_result_message(ai.provider, &call.id, &result));
         }
     }
@@ -633,20 +503,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_defs_cover_the_six_tools() {
-        let defs = tool_defs();
+    fn tool_defs_cover_the_harness_surface() {
+        let defs = harness::tool_defs();
         let names: Vec<&str> = defs.iter().map(|d| d["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "get_system_info",
-                "list_cleanup_rules",
-                "measure_cleanup_rules",
-                "list_directory",
-                "read_text_file",
-                "request_cleanup",
-            ]
-        );
+        for expected in [
+            "disk_overview",
+            "disk_directory_tree",
+            "disk_largest_items",
+            "file_find_duplicates",
+            "file_detect_dev_envs",
+            "cleanup_find_candidates",
+            "cleanup_build_plan",
+            "cleanup_preview",
+            "cleanup_verify",
+            "request_cleanup",
+            "memory_protect",
+            "snapshot_save",
+        ] {
+            assert!(names.contains(&expected), "缺少工具 {expected}");
+        }
+        for d in &defs {
+            assert!(d["name"].is_string());
+            assert!(d["description"].is_string());
+        }
     }
 
     #[test]
@@ -671,14 +550,14 @@ mod tests {
                 "tool_calls": [{
                     "id": "call_1",
                     "type": "function",
-                    "function": { "name": "get_system_info", "arguments": "{}" }
+                    "function": { "name": "disk_overview", "arguments": "{}" }
                 }]
             }}]
         });
         let step = parse_step(Provider::Openai, &v).unwrap();
         assert!(step.text.is_none());
         assert_eq!(step.calls.len(), 1);
-        assert_eq!(step.calls[0].name, "get_system_info");
+        assert_eq!(step.calls[0].name, "disk_overview");
         assert_eq!(step.calls[0].id, "call_1");
         assert_eq!(step.assistant_message["role"], json!("assistant"));
     }
@@ -689,7 +568,7 @@ mod tests {
             "message": {
                 "role": "assistant",
                 "tool_calls": [{
-                    "function": { "name": "list_directory", "arguments": "{\"path\":\"~\"}" }
+                    "function": { "name": "disk_directory_tree", "arguments": "{\"path\":\"~\"}" }
                 }]
             }
         });
@@ -704,7 +583,7 @@ mod tests {
         let v = json!({
             "content": [
                 { "type": "text", "text": "我先看看" },
-                { "type": "tool_use", "id": "tu_1", "name": "get_system_info", "input": {} }
+                { "type": "tool_use", "id": "tu_1", "name": "disk_overview", "input": {} }
             ]
         });
         let step = parse_step(Provider::Anthropic, &v).unwrap();
@@ -743,21 +622,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_mentions_volumes_and_memory() {
-        let info = crate::system::collect();
-        let snap = system_snapshot(&info);
-        assert!(snap.contains("当前系统状态快照"));
-        assert!(snap.contains("内存"));
-        // 本机至少有一个卷 —— 快照里必有「可用」
-        assert!(snap.contains("可用"));
-    }
-
-    #[test]
-    fn human_bytes_scales() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(1024), "1.0 KB");
-        assert_eq!(human_bytes(1536), "1.5 KB");
-        assert_eq!(human_bytes(5u64 * 1024 * 1024 * 1024), "5.0 GB");
+    fn truncate_result_caps_length() {
+        let long = "x".repeat(MAX_RESULT_CHARS + 1000);
+        let out = truncate_result(&long);
+        assert!(out.contains("已截断"));
+        assert!(out.chars().count() <= MAX_RESULT_CHARS + 20);
     }
 
     #[test]
@@ -773,45 +642,11 @@ mod tests {
         registry.lock().unwrap().insert(id.clone(), tx);
         assert!(registry.lock().unwrap().contains_key(&id));
         let sender = registry.lock().unwrap().remove(&id).unwrap();
-        sender.send(true).unwrap();
-        assert_eq!(rx.blocking_recv().unwrap(), true);
+        sender.send(Approval::Approved { paths: vec!["/a".to_string()] }).unwrap();
+        match rx.blocking_recv().unwrap() {
+            Approval::Approved { paths } => assert_eq!(paths, vec!["/a".to_string()]),
+            Approval::Rejected => panic!("应为批准"),
+        }
         assert!(registry.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn list_directory_reports_entries_and_truncation() {
-        let dir = std::env::temp_dir().join(format!("huiclear-agent-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("small.txt"), vec![0u8; 10]).unwrap();
-        std::fs::write(dir.join("big.bin"), vec![0u8; 5000]).unwrap();
-
-        let out = list_directory_impl(dir.to_str().unwrap(), 1);
-        assert_eq!(out["total_entries"], json!(2));
-        assert_eq!(out["truncated"], json!(true));
-        assert_eq!(out["entries"].as_array().unwrap().len(), 1);
-        // 降序:最大的是 big.bin
-        assert_eq!(out["entries"][0]["name"], json!("big.bin"));
-        assert_eq!(out["entries"][0]["size_bytes"], json!(5000));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn read_text_file_rejects_binary_and_missing() {
-        let dir = std::env::temp_dir().join(format!("huiclear-agent-read-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("bin"), vec![0u8, 1, 2, 0]).unwrap();
-        std::fs::write(dir.join("text.txt"), "hello").unwrap();
-
-        let out = read_text_file_impl(dir.join("bin").to_str().unwrap());
-        assert!(out["error"].is_string());
-        let out = read_text_file_impl(dir.join("text.txt").to_str().unwrap());
-        assert_eq!(out["content"], json!("hello"));
-        let out = read_text_file_impl(dir.join("nope").to_str().unwrap());
-        assert!(out["error"].is_string());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
